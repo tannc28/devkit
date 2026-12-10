@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Runs the in-app E2E scenario against the local services and saves screenshots to e2e/screenshots.
+# Needs: ./services.sh up, a binary built with `npm run tauri build -- --debug --no-bundle --features e2e`.
+set -euo pipefail
+cd "$(dirname "$0")"
+BIN=${BIN:-../src-tauri/target/debug/devkit}
+TMP=$(mktemp -d /tmp/devkit-e2e.XXXXXX)
+mkdir -p screenshots
+
+# Echo server (HTTP / WebSocket / SSE)
+if ! curl -s -o /dev/null 127.0.0.1:58080/status; then
+  node echo-server.mjs 58080 >"$TMP/echo.log" 2>&1 &
+  ECHO_PID=$!
+  trap 'kill $ECHO_PID 2>/dev/null || true' EXIT
+  sleep 0.5
+fi
+
+# Kafka: a topic with messages and a consumer group that has committed part of them (so lag > 0).
+KCLI=(docker run --rm -i --network host --name devkit-test-kafka-cli apache/kafka:3.9.0)
+"${KCLI[@]}" /opt/kafka/bin/kafka-topics.sh </dev/null --bootstrap-server localhost:59092 --create --if-not-exists --topic orders --partitions 3 --replication-factor 1 >/dev/null
+if [[ $("${KCLI[@]}" /opt/kafka/bin/kafka-get-offsets.sh </dev/null --bootstrap-server localhost:59092 --topic orders | awk -F: '{s+=$3} END {print s+0}') -lt 30 ]]; then
+  for i in $(seq 1 30); do echo "order-$i|{\"id\":$i,\"sku\":\"SKU-$((i % 7))\",\"qty\":$((i % 4 + 1)),\"status\":\"created\"}"; done |
+    "${KCLI[@]}" /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:59092 --topic orders --property parse.key=true --property key.separator='|' >/dev/null
+  "${KCLI[@]}" /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:59092 --topic orders --group billing-service --from-beginning --max-messages 12 --timeout-ms 15000 </dev/null >/dev/null 2>&1 || true
+fi
+
+export DEVKIT_E2E_SCRIPT="$PWD/scenario.js"
+export DEVKIT_E2E_OUT="$PWD/screenshots"
+export DEVKIT_E2E_TMP="$TMP"
+export DEVKIT_WORKSPACE="$TMP/workspace"
+export XDG_DATA_HOME="$TMP/data" XDG_CACHE_HOME="$TMP/cache"
+echo "e2e tmp: $TMP"
+set +e
+timeout 300 "$BIN" >"$TMP/app.log" 2>&1; grep -E "^\[e2e\]" "$TMP/app.log" | tee "$TMP/e2e.log"
+set -e
+FAILS=$(grep -c ' FAIL ' "$TMP/e2e.log" || true)
+PASSES=$(grep -c ' PASS ' "$TMP/e2e.log" || true)
+echo "e2e: $PASSES passed, $FAILS failed"
+[[ "$FAILS" == "0" && "$PASSES" -gt 0 ]]

@@ -1,0 +1,209 @@
+import { create } from "zustand";
+import { files, secrets, type HttpResponseWire, type RtEvent } from "../../lib/ipc";
+import { useSettings } from "../../lib/settings";
+import { envFromYaml, envToYaml, newRequest, requestFromYaml, requestToYaml, slug, type ApiRequest, type Environment } from "./model";
+import type { Vars } from "./template";
+
+export interface HistoryEntry {
+  at: number;
+  method: string;
+  url: string;
+  status: number | null;
+  ms: number | null;
+  request: ApiRequest;
+}
+
+export interface TabState {
+  request: ApiRequest;
+  dirty: boolean;
+  response?: HttpResponseWire;
+  error?: string;
+  sending?: boolean;
+  sentAt?: number;
+  wire?: { method: string; url: string; headers: [string, string][]; body?: string | null };
+  /** Realtime log (ws/sse) */
+  log: (RtEvent & { t: number })[];
+  connected?: boolean;
+}
+
+interface ApiStore {
+  root: string | null;
+  fileList: { path: string; is_dir: boolean }[];
+  requests: Record<string, ApiRequest>; // by file path
+  envs: Environment[];
+  activeEnv: string | null;
+  runtime: Record<string, Vars>; // env name → runtime vars (from post-response actions)
+  tabs: TabState[];
+  activeTab: string | null;
+  history: HistoryEntry[];
+
+  load: () => Promise<void>;
+  open: (r: ApiRequest) => void;
+  newTab: (patch?: Partial<ApiRequest>) => void;
+  closeTab: (id: string) => void;
+  update: (id: string, patch: Partial<ApiRequest>) => void;
+  patchTab: (id: string, patch: Partial<TabState>) => void;
+  save: (id: string, collection?: string) => Promise<string>;
+  deleteFile: (path: string) => Promise<void>;
+  saveEnv: (e: Environment) => Promise<void>;
+  deleteEnv: (name: string) => Promise<void>;
+  setActiveEnv: (name: string | null) => void;
+  setRuntime: (name: string, value: string) => void;
+  clearRuntime: () => void;
+  vars: () => Promise<Vars>;
+  pushHistory: (h: HistoryEntry) => void;
+}
+
+const LS_TABS = "devkit.api.tabs";
+const LS_HISTORY = "devkit.api.history";
+const LS_ENV = "devkit.api.activeEnv";
+const LS_RUNTIME = "devkit.api.runtime";
+
+const loadJson = <T,>(k: string, d: T): T => {
+  try {
+    return JSON.parse(localStorage.getItem(k) ?? "") as T;
+  } catch {
+    return d;
+  }
+};
+
+export const useApi = create<ApiStore>((set, get) => ({
+  root: null,
+  fileList: [],
+  requests: {},
+  envs: [],
+  activeEnv: localStorage.getItem(LS_ENV),
+  runtime: loadJson(LS_RUNTIME, {}),
+  tabs: loadJson<ApiRequest[]>(LS_TABS, []).map((request) => ({ request, dirty: false, log: [] })),
+  activeTab: null,
+  history: loadJson(LS_HISTORY, []),
+
+  async load() {
+    let root = useSettings.getState().workspaceRoot;
+    if (!root) {
+      root = await files.defaultRoot();
+      useSettings.getState().set({ workspaceRoot: root });
+    }
+    const list = await files.list(root);
+    const requests: Record<string, ApiRequest> = {};
+    const envs: Environment[] = [];
+    for (const f of list.filter((x) => !x.is_dir)) {
+      try {
+        const text = await files.read(root, f.path);
+        if (f.path.startsWith("environments/")) envs.push(envFromYaml(text, f.path));
+        else if (f.path.startsWith("collections/")) requests[f.path] = requestFromYaml(text, f.path);
+      } catch {
+        /* a broken file should not hide the rest */
+      }
+    }
+    const tabs = get().tabs.length ? get().tabs : [{ request: newRequest(), dirty: false, log: [] }];
+    set({ root, fileList: list, requests, envs, tabs, activeTab: get().activeTab ?? tabs[0].request.id, activeEnv: get().activeEnv && envs.some((e) => e.name === get().activeEnv) ? get().activeEnv : (envs[0]?.name ?? null) });
+  },
+
+  open(r) {
+    const existing = get().tabs.find((t) => t.request.file && t.request.file === r.file);
+    if (existing) return set({ activeTab: existing.request.id });
+    const copy = { ...structuredClone(r), id: crypto.randomUUID() };
+    set((s) => ({ tabs: [...s.tabs, { request: copy, dirty: false, log: [] }], activeTab: copy.id }));
+    persistTabs();
+  },
+  newTab(patch) {
+    const r = newRequest(patch);
+    set((s) => ({ tabs: [...s.tabs, { request: r, dirty: !!patch, log: [] }], activeTab: r.id }));
+    persistTabs();
+  },
+  closeTab(id) {
+    set((s) => {
+      const i = s.tabs.findIndex((t) => t.request.id === id);
+      const tabs = s.tabs.filter((t) => t.request.id !== id);
+      const fallback = tabs[Math.max(0, i - 1)]?.request.id ?? null;
+      return { tabs: tabs.length ? tabs : [{ request: newRequest(), dirty: false, log: [] }], activeTab: s.activeTab === id ? fallback : s.activeTab };
+    });
+    if (!get().activeTab) set({ activeTab: get().tabs[0].request.id });
+    persistTabs();
+  },
+  update(id, patch) {
+    set((s) => ({ tabs: s.tabs.map((t) => (t.request.id === id ? { ...t, request: { ...t.request, ...patch }, dirty: true } : t)) }));
+    persistTabs();
+  },
+  patchTab(id, patch) {
+    set((s) => ({ tabs: s.tabs.map((t) => (t.request.id === id ? { ...t, ...patch } : t)) }));
+  },
+  async save(id, collection) {
+    const { root } = get();
+    const tab = get().tabs.find((t) => t.request.id === id);
+    if (!root || !tab) throw new Error("nothing to save");
+    let file = tab.request.file;
+    if (!file) {
+      const col = slug(collection || "default");
+      file = `collections/${col}/${slug(tab.request.name)}.yaml`;
+      let n = 2;
+      while (get().requests[file]) file = `collections/${col}/${slug(tab.request.name)}-${n++}.yaml`;
+    }
+    const req = { ...tab.request, file };
+    await files.write(root, file, requestToYaml(req));
+    set((s) => ({ tabs: s.tabs.map((t) => (t.request.id === id ? { ...t, request: req, dirty: false } : t)), requests: { ...s.requests, [file!]: req } }));
+    set({ fileList: await files.list(root) });
+    persistTabs();
+    return file;
+  },
+  async deleteFile(path) {
+    const { root } = get();
+    if (!root) return;
+    await files.remove(root, path);
+    await get().load();
+  },
+  async saveEnv(e) {
+    const { root } = get();
+    if (!root) return;
+    const file = e.file ?? `environments/${slug(e.name)}.yaml`;
+    await files.write(root, file, envToYaml(e));
+    await get().load();
+  },
+  async deleteEnv(name) {
+    const e = get().envs.find((x) => x.name === name);
+    if (e?.file && get().root) await files.remove(get().root!, e.file);
+    await get().load();
+  },
+  setActiveEnv(name) {
+    set({ activeEnv: name });
+    if (name) localStorage.setItem(LS_ENV, name);
+    else localStorage.removeItem(LS_ENV);
+  },
+  setRuntime(name, value) {
+    const env = get().activeEnv ?? "__none__";
+    const runtime = { ...get().runtime, [env]: { ...(get().runtime[env] ?? {}), [name]: value } };
+    set({ runtime });
+    localStorage.setItem(LS_RUNTIME, JSON.stringify(runtime));
+  },
+  clearRuntime() {
+    const env = get().activeEnv ?? "__none__";
+    const runtime = { ...get().runtime, [env]: {} };
+    set({ runtime });
+    localStorage.setItem(LS_RUNTIME, JSON.stringify(runtime));
+  },
+  /** Resolution order: runtime (chained) > keychain secrets > environment file. */
+  async vars() {
+    const { envs, activeEnv, runtime } = get();
+    const env = envs.find((e) => e.name === activeEnv);
+    const out: Vars = {};
+    if (env) {
+      for (const v of env.variables) if (v.enabled && v.key && !env.secrets[v.key]) out[v.key] = v.value;
+      for (const [k, name] of Object.entries(env.secrets)) {
+        const val = await secrets.get(name).catch(() => null);
+        if (val !== null) out[k] = val;
+      }
+    }
+    Object.assign(out, runtime[activeEnv ?? "__none__"] ?? {});
+    return out;
+  },
+  pushHistory(h) {
+    const history = [h, ...get().history].slice(0, 200);
+    set({ history });
+    localStorage.setItem(LS_HISTORY, JSON.stringify(history));
+  },
+}));
+
+function persistTabs() {
+  localStorage.setItem(LS_TABS, JSON.stringify(useApi.getState().tabs.map((t) => t.request)));
+}

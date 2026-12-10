@@ -1,0 +1,210 @@
+import { useState } from "react";
+import { FolderOpen } from "lucide-react";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { Button, Dialog, Field, Input, Segmented, Select, toast, Toggle } from "../../ds";
+import { db, errorText, secrets, uid, type DbConfigWire, type DbKind } from "../../lib/ipc";
+import { persisted } from "../../lib/settings";
+
+export interface SavedConn {
+  id: string;
+  name: string;
+  config: DbConfigWire;
+}
+
+export const connStore = persisted<SavedConn[]>("devkit.db.connections", []);
+const DEFAULT_PORT: Record<DbKind, number | undefined> = { postgres: 5432, mysql: 3306, sqlite: undefined };
+
+export function newConn(): SavedConn {
+  return { id: uid(), name: "New connection", config: { kind: "postgres", host: "127.0.0.1", port: 5432, user: "postgres", database: "postgres", ssl: "disable", ssh: null } };
+}
+
+export function ConnectionDialog({ conn, onClose, onSave }: { conn: SavedConn; onClose: () => void; onSave: (c: SavedConn) => void }) {
+  const [c, setC] = useState<SavedConn>(structuredClone(conn));
+  const [password, setPassword] = useState("");
+  const [sshPassword, setSshPassword] = useState("");
+  const [testing, setTesting] = useState(false);
+  const cfg = c.config;
+  const set = (p: Partial<DbConfigWire>) => setC({ ...c, config: { ...cfg, ...p } });
+  const ssh = cfg.ssh;
+
+  /** Writes typed passwords to the keychain and keeps only their names in the config. */
+  const persistSecrets = async (): Promise<SavedConn> => {
+    const out = structuredClone(c);
+    if (password) {
+      const name = out.config.passwordSecret || `db/${out.id}/password`;
+      await secrets.set(name, password);
+      out.config.passwordSecret = name;
+    }
+    if (out.config.ssh && out.config.ssh.auth === "password" && sshPassword) {
+      const name = out.config.ssh.passwordSecret || `db/${out.id}/ssh-password`;
+      await secrets.set(name, sshPassword);
+      out.config.ssh.passwordSecret = name;
+    }
+    return out;
+  };
+
+  const test = async () => {
+    setTesting(true);
+    try {
+      const saved = await persistSecrets();
+      setC(saved);
+      const id = `test-${uid()}`;
+      const info = await db.connect(id, saved.config);
+      await db.disconnect(id);
+      toast.success("Connection works", info.viaSsh ? `${info.serverVersion.slice(0, 60)} — via ${info.viaSsh}` : info.serverVersion.slice(0, 90));
+    } catch (e) {
+      toast.error("Connection failed", errorText(e));
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => !o && onClose()}
+      size="lg"
+      title={conn.name === "New connection" ? "New connection" : `Edit ${conn.name}`}
+      description="Passwords go to the OS keychain; this app stores only the keychain entry name."
+      footer={
+        <>
+          <Button onClick={test} loading={testing}>
+            Test
+          </Button>
+          <span className="grow" />
+          <Button onClick={onClose}>Cancel</Button>
+          <Button variant="primary" onClick={async () => onSave(await persistSecrets())} data-testid="conn-save">
+            Save
+          </Button>
+        </>
+      }
+    >
+      <div className="col" style={{ gap: 14 }}>
+        <div className="row" style={{ alignItems: "flex-end" }}>
+          <div className="grow">
+            <Field label="Name">
+              <Input value={c.name} onChange={(e) => setC({ ...c, name: e.target.value })} aria-label="Connection name" />
+            </Field>
+          </div>
+          <Segmented<DbKind>
+            value={cfg.kind}
+            onChange={(kind) => set({ kind, port: DEFAULT_PORT[kind], user: kind === "mysql" ? "root" : kind === "postgres" ? "postgres" : undefined })}
+            options={[
+              { value: "postgres", label: "PostgreSQL" },
+              { value: "mysql", label: "MySQL" },
+              { value: "sqlite", label: "SQLite" },
+            ]}
+            ariaLabel="Database type"
+          />
+        </div>
+        {cfg.kind === "sqlite" ? (
+          <Field label="Database file">
+            <div className="row">
+              <Input mono value={cfg.path ?? ""} onChange={(e) => set({ path: e.target.value })} placeholder="/path/to/app.db or :memory:" wrapperClassName="grow" aria-label="SQLite file" />
+              <Button
+                icon={<FolderOpen size={14} />}
+                onClick={async () => {
+                  const p = await openDialog({});
+                  if (typeof p === "string") set({ path: p });
+                }}
+              >
+                Browse…
+              </Button>
+            </div>
+          </Field>
+        ) : (
+          <>
+            <div className="row" style={{ alignItems: "flex-start" }}>
+              <div className="grow">
+                <Field label="Host">
+                  <Input mono value={cfg.host ?? ""} onChange={(e) => set({ host: e.target.value })} aria-label="Host" />
+                </Field>
+              </div>
+              <div style={{ width: 110 }}>
+                <Field label="Port">
+                  <Input mono value={String(cfg.port ?? "")} onChange={(e) => set({ port: Number(e.target.value) || undefined })} aria-label="Port" />
+                </Field>
+              </div>
+              <div className="grow">
+                <Field label="Database">
+                  <Input mono value={cfg.database ?? ""} onChange={(e) => set({ database: e.target.value })} aria-label="Database" />
+                </Field>
+              </div>
+            </div>
+            <div className="row" style={{ alignItems: "flex-start" }}>
+              <div className="grow">
+                <Field label="User">
+                  <Input mono value={cfg.user ?? ""} onChange={(e) => set({ user: e.target.value })} aria-label="User" />
+                </Field>
+              </div>
+              <div className="grow">
+                <Field label="Password" hint={cfg.passwordSecret ? `In keychain as ${cfg.passwordSecret}. Leave empty to keep it.` : "Saved to the OS keychain."}>
+                  <Input type="password" value={password} onChange={(e) => setPassword(e.target.value)} aria-label="Password" />
+                </Field>
+              </div>
+              <div style={{ width: 190 }}>
+                <Field label="TLS">
+                  <Select
+                    value={cfg.ssl ?? "disable"}
+                    onChange={(ssl) => set({ ssl })}
+                    options={[
+                      { value: "disable", label: "Off" },
+                      { value: "require", label: "Require (no verify)" },
+                      { value: "verify-full", label: "Verify certificate" },
+                    ]}
+                    ariaLabel="TLS mode"
+                  />
+                </Field>
+              </div>
+            </div>
+            <Toggle checked={!!ssh} onChange={(on) => set({ ssh: on ? { host: "", port: 22, user: "", auth: "password" } : null })} label="Connect through an SSH tunnel" />
+            {ssh && (
+              <div className="dk-card col" style={{ gap: 12, padding: 14 }}>
+                <div className="row" style={{ alignItems: "flex-start" }}>
+                  <div className="grow">
+                    <Field label="SSH host">
+                      <Input mono value={ssh.host} onChange={(e) => set({ ssh: { ...ssh, host: e.target.value } })} aria-label="SSH host" />
+                    </Field>
+                  </div>
+                  <div style={{ width: 90 }}>
+                    <Field label="Port">
+                      <Input mono value={String(ssh.port ?? 22)} onChange={(e) => set({ ssh: { ...ssh, port: Number(e.target.value) || 22 } })} aria-label="SSH port" />
+                    </Field>
+                  </div>
+                  <div className="grow">
+                    <Field label="SSH user">
+                      <Input mono value={ssh.user} onChange={(e) => set({ ssh: { ...ssh, user: e.target.value } })} aria-label="SSH user" />
+                    </Field>
+                  </div>
+                </div>
+                <div className="row" style={{ alignItems: "flex-end" }}>
+                  <Segmented
+                    value={ssh.auth}
+                    onChange={(auth) => set({ ssh: { ...ssh, auth } })}
+                    options={[
+                      { value: "password", label: "Password" },
+                      { value: "key", label: "Private key" },
+                    ]}
+                    ariaLabel="SSH auth"
+                  />
+                  <div className="grow">
+                    {ssh.auth === "password" ? (
+                      <Field label="SSH password" hint={ssh.passwordSecret ? `In keychain as ${ssh.passwordSecret}` : undefined}>
+                        <Input type="password" value={sshPassword} onChange={(e) => setSshPassword(e.target.value)} aria-label="SSH password" />
+                      </Field>
+                    ) : (
+                      <Field label="Key file">
+                        <Input mono value={ssh.keyPath ?? ""} placeholder="~/.ssh/id_ed25519" onChange={(e) => set({ ssh: { ...ssh, keyPath: e.target.value } })} aria-label="SSH key path" />
+                      </Field>
+                    )}
+                  </div>
+                </div>
+                <span className="small muted">The database host and port above are resolved from the SSH server, as with ssh -L.</span>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+    </Dialog>
+  );
+}

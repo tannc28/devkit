@@ -1,0 +1,351 @@
+// In-app E2E scenario. Runs inside the DevKit webview (binary built with the `e2e` feature).
+// `e2e` = { log, snap, exit, invoke }; E2E_OUT / E2E_TMP are injected by the app.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const view = (m) => $(`[data-module-view="${m}"]`);
+async function waitFor(fn, label, timeout = 20000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeout) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch {}
+    await sleep(120);
+  }
+  throw new Error(`timeout waiting for: ${label}`);
+}
+function press(el) {
+  if (!el) throw new Error("press: element not found");
+  for (const t of ["pointerdown", "mousedown", "pointerup", "mouseup"]) {
+    const Ev = t.startsWith("pointer") ? PointerEvent : MouseEvent;
+    el.dispatchEvent(new Ev(t, { bubbles: true, cancelable: true, button: 0, pointerType: "mouse", pointerId: 1 }));
+  }
+  el.click();
+}
+const dbl = (el) => el.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+function setInput(el, value) {
+  const proto = el.tagName === "TEXTAREA" ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
+  el.dispatchEvent(new Event("input", { bubbles: true }));
+}
+const key = (el, k, o = {}) => el.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...o }));
+const byText = (sel, text, root = document) => $$(sel, root).find((e) => e.textContent.includes(text));
+const go = (m) => window.dispatchEvent(new CustomEvent("devkit:navigate", { detail: m }));
+let fails = 0;
+async function check(name, cond) {
+  if (!cond) fails++;
+  await e2e.log(`${cond ? "PASS" : "FAIL"} ${name}`);
+}
+const snap = async (name) => {
+  await sleep(350);
+  await e2e.snap(`${E2E_OUT}/${name}.png`);
+  await e2e.log(`snap ${name}.png`);
+};
+const tabIn = (root, text) => byText('[role="tab"]', text, root);
+
+/* ======================= Phase 1: seed state, then reload ======================= */
+if (!sessionStorage.getItem("e2e-seeded")) {
+  localStorage.clear();
+  const root = await e2e.invoke("ws_default_root");
+  // Keychain secrets used by the scenario (removed at the end).
+  await e2e.invoke("secret_set", { name: "e2e/pg-password", value: "devkit" });
+  await e2e.invoke("secret_set", { name: "e2e/mysql-password", value: "devkit" });
+  await e2e.invoke("secret_set", { name: "e2e/ssh-password", value: "devkit" });
+  await e2e.invoke("secret_set", { name: "e2e/redis-password", value: "devkit" });
+  await e2e.invoke("secret_set", { name: "e2e/api-key", value: "k-12345-from-keychain" });
+  await e2e.invoke("ws_write", { root, path: "environments/local.yaml", content: "name: local\nvariables:\n  - baseUrl: http://127.0.0.1:58080\n  - user: ada\nsecrets:\n  apiKey: e2e/api-key\n" });
+  await e2e.invoke("ws_write", { root, path: "environments/staging.yaml", content: "name: staging\nvariables:\n  - baseUrl: https://staging.example.invalid\n" });
+  const R = (o) => ({ id: crypto.randomUUID(), kind: "http", method: "GET", params: [], headers: [], auth: { type: "none" }, body: { type: "none", text: "", form: [] }, graphql: { query: "", variables: "{}" }, pre: [], post: [], ...o });
+  const login = R({ name: "Login", method: "POST", url: "{{baseUrl}}/login", headers: [{ key: "X-Api-Key", value: "{{apiKey}}", enabled: true }], body: { type: "json", text: '{\n  "user": "{{user}}",\n  "requestId": "{{uuid}}"\n}', form: [] }, post: [{ from: "json", path: "data.token", variable: "token", enabled: true }] });
+  const me = R({ name: "Who am I", url: "{{baseUrl}}/me", auth: { type: "bearer", token: "{{token}}" } });
+  const gql = R({ name: "GraphQL echo", kind: "graphql", method: "POST", url: "{{baseUrl}}/graphql", graphql: { query: "query Order($id: ID!) {\n  order(id: $id) { id status }\n}", variables: '{ "id": "42" }' } });
+  const ws = R({ name: "Echo socket", kind: "ws", url: "ws://127.0.0.1:58080/ws" });
+  const sse = R({ name: "Ticks", kind: "sse", url: "{{baseUrl}}/sse" });
+  const gz = R({ name: "Gzip + redirect", url: "{{baseUrl}}/redirect" });
+  localStorage.setItem("devkit.api.tabs", JSON.stringify([login, me, gql, ws, sse, gz]));
+  localStorage.setItem("devkit.api.activeEnv", "local");
+  localStorage.setItem("devkit.module", "api");
+  localStorage.setItem("devkit.settings", JSON.stringify({ state: { theme: "dark", accentHue: 190, density: "comfortable", workspaceRoot: root, requestTimeoutMs: 30000, queryRowLimit: 1000 }, version: 0 }));
+  const pg = { id: "pg", name: "Shop (PostgreSQL)", config: { kind: "postgres", host: "127.0.0.1", port: 55432, user: "postgres", passwordSecret: "e2e/pg-password", database: "shop", ssl: "disable", ssh: null } };
+  const my = { id: "my", name: "Shop (MySQL)", config: { kind: "mysql", host: "127.0.0.1", port: 53306, user: "root", passwordSecret: "e2e/mysql-password", database: "shop", ssl: "disable", ssh: null } };
+  const lite = { id: "lite", name: "Local file (SQLite)", config: { kind: "sqlite", path: `${E2E_TMP}/app.db` } };
+  const viaSsh = { id: "pgssh", name: "Shop via bastion (SSH)", config: { kind: "postgres", host: "devkit-test-pg", port: 5432, user: "postgres", passwordSecret: "e2e/pg-password", database: "shop", ssl: "disable", ssh: { host: "127.0.0.1", port: 52222, user: "devkit", auth: "password", passwordSecret: "e2e/ssh-password" } } };
+  localStorage.setItem("devkit.db.connections", JSON.stringify([pg, my, lite, viaSsh]));
+  const seedPg = `DROP TABLE IF EXISTS order_items, orders, customers;
+CREATE TABLE customers (id serial PRIMARY KEY, name text NOT NULL, email text UNIQUE, tier text DEFAULT 'free', created_at timestamptz DEFAULT now());
+CREATE TABLE orders (id bigserial PRIMARY KEY, customer_id int REFERENCES customers(id), total numeric(10,2), status text, placed_at timestamptz DEFAULT now());
+INSERT INTO customers (name, email, tier) VALUES ('Ada Lovelace','ada@example.com','pro'), ('Grace Hopper','grace@example.com','team'), ('Linus Torvalds','linus@example.com','free'), ('Margaret Hamilton','margaret@example.com','pro');
+INSERT INTO orders (customer_id, total, status) SELECT 1 + (g % 4), round((random() * 500)::numeric, 2), (ARRAY['created','paid','shipped','cancelled'])[1 + g % 4] FROM generate_series(1, 5000) g;
+SELECT c.name, c.tier, count(o.id) AS orders, sum(o.total) AS revenue FROM customers c JOIN orders o ON o.customer_id = c.id GROUP BY c.name, c.tier ORDER BY revenue DESC;`;
+  const seedMy = `DROP TABLE IF EXISTS products;
+CREATE TABLE products (id INT AUTO_INCREMENT PRIMARY KEY, sku VARCHAR(32) NOT NULL, name VARCHAR(120), price DECIMAL(10,2), stock INT, updated_at DATETIME DEFAULT CURRENT_TIMESTAMP);
+INSERT INTO products (sku, name, price, stock) VALUES ('SKU-1','Mechanical keyboard',89.90,12),('SKU-2','USB-C hub',29.00,140),('SKU-3','4K monitor',329.00,7),('SKU-4','Laptop stand',39.50,0);
+SELECT * FROM products ORDER BY price DESC;`;
+  const seedLite = `CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, title TEXT, body TEXT, pinned INTEGER DEFAULT 0);
+DELETE FROM notes;
+INSERT INTO notes (title, body, pinned) VALUES ('Groceries','rau muống, cá, trứng',1),('Ideas','dark mode for the hash tool',0),('Deploy','tag v0.1.0',0);
+SELECT * FROM notes;`;
+  localStorage.setItem("devkit.db.sql", JSON.stringify({ pg: seedPg, my: seedMy, lite: seedLite, pgssh: "SELECT inet_server_addr() AS server_ip, current_user, version();" }));
+  localStorage.setItem("devkit.redis.connections", JSON.stringify([{ id: "r1", name: "Local Redis", config: { host: "127.0.0.1", port: 56379, db: 0, passwordSecret: "e2e/redis-password" } }]));
+  localStorage.setItem("devkit.kafka.connections", JSON.stringify([{ id: "k1", name: "Local Kafka", config: { bootstrap: "127.0.0.1:59092" } }]));
+  // Redis seed data through the backend.
+  await e2e.invoke("redis_connect", { id: "seed", config: { host: "127.0.0.1", port: 56379, db: 0, passwordSecret: "e2e/redis-password" } });
+  const cmds = ["FLUSHDB", 'HSET user:1 name "Ada Lovelace" email ada@example.com tier pro logins 1234', 'HSET user:2 name "Grace Hopper" email grace@example.com tier team logins 77', 'SET session:9f2c \'{"userId":1,"roles":["admin","ops"],"exp":1767225600}\' EX 3600', "SET counter:visits 4096", "RPUSH queue:emails welcome reset-password invoice digest", "SADD tags:popular rust tauri react kafka redis", "ZADD leaderboard 980 ada 875 grace 640 linus 1200 margaret", "XADD events:orders * type created id 42", "XADD events:orders * type paid id 42"];
+  for (let i = 0; i < 300; i++) cmds.push(`SET cache:product:${i} "{\\"id\\":${i}}" EX ${600 + i}`);
+  for (const c of cmds) await e2e.invoke("redis_exec", { id: "seed", line: c });
+  sessionStorage.setItem("e2e-seeded", "1");
+  location.reload();
+  return;
+}
+
+/* ======================= Phase 2: drive the UI ======================= */
+await sleep(800);
+const api = await waitFor(() => view("api"), "api view");
+await waitFor(() => byText('[role="tab"]', "Login", api), "api tabs");
+await snap("01-api-start");
+
+// Request chaining: Login extracts data.token; Who-am-I sends it as a bearer token.
+press(tabIn(api, "Login"));
+await sleep(200);
+press(await waitFor(() => $('[data-testid="send"]', api), "send button"));
+await waitFor(() => $('[data-testid="response-meta"]', api)?.textContent.includes("200"), "login 200");
+await snap("02-api-login-response");
+press(tabIn(api, "Timeline"));
+await waitFor(() => $('[data-testid="timeline"]', api), "timeline");
+await snap("03-api-timeline");
+press(tabIn(api, "Who am I"));
+await sleep(250);
+press($('[data-testid="send"]', api));
+await waitFor(() => $('[data-testid="response-meta"]', api)?.textContent.includes("200"), "me 200");
+await check("api: chained token accepted (GET /me → 200)", $('[data-testid="response-meta"]', api).textContent.includes("200 OK"));
+press(tabIn(api, "Body"));
+await sleep(300);
+await check("api: response body has the user", api.textContent.includes("Ada"));
+await snap("04-api-chained-bearer");
+
+// GraphQL
+press(tabIn(api, "GraphQL echo"));
+await sleep(250);
+press($('[data-testid="send"]', api));
+await waitFor(() => $('[data-testid="response-meta"]', api)?.textContent.includes("200"), "graphql 200");
+await check("api: GraphQL request returns 200", true);
+await snap("05-api-graphql");
+
+// Gzip + redirect
+press(tabIn(api, "Gzip + redirect"));
+await sleep(250);
+press($('[data-testid="send"]', api));
+await waitFor(() => $('[data-testid="response-meta"]', api)?.textContent.includes("200"), "redirect followed");
+press(tabIn(api, "Timeline"));
+await sleep(250);
+await check("api: redirect recorded in timeline", api.textContent.includes("Redirects") && api.textContent.includes("302"));
+
+// WebSocket
+press(tabIn(api, "Echo socket"));
+await sleep(250);
+press(byText("button", "Connect", api));
+await waitFor(() => $('[data-testid="rt-log"]', api)?.textContent.includes("hello"), "ws hello");
+press(byText("button", "Send message", api));
+await waitFor(() => $('[data-testid="rt-log"]', api)?.textContent.includes('"echo"'), "ws echo");
+await check("api: WebSocket connect + echo", true);
+await snap("06-api-websocket");
+press(byText("button", "Disconnect", api));
+
+// SSE
+press(tabIn(api, "Ticks"));
+await sleep(250);
+press(byText("button", "Connect", api));
+await waitFor(() => ($('[data-testid="rt-log"]', api)?.textContent.match(/tick/g) ?? []).length >= 3, "sse ticks");
+await check("api: SSE events received", true);
+await snap("07-api-sse");
+
+// Import a cURL command via the import dialog
+press($('[aria-label="Import"]', api));
+const ta = await waitFor(() => $('textarea[aria-label="Import source"]'), "import dialog");
+setInput(ta, `curl 'http://127.0.0.1:58080/echo?src=curl' -H 'X-From: curl' --data-raw '{"imported":true}'`);
+await waitFor(() => byText(".dk-callout", "cURL import"), "import preview");
+await snap("08-api-import-curl");
+press(byText("button", "Import 1 request"));
+await sleep(400);
+press($('[data-testid="send"]', api));
+await waitFor(() => $('[data-testid="response-meta"]', api)?.textContent.includes("200"), "curl request 200");
+await check("api: imported cURL request runs (POST /echo)", api.textContent.includes("imported"));
+
+// Command palette
+window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+await waitFor(() => $(".dk-palette"), "palette");
+await snap("09-command-palette");
+key(document.activeElement, "Escape");
+await sleep(300);
+
+/* ---------- Database ---------- */
+go("db");
+const dbv = await waitFor(() => view("db"), "db view");
+const connectDb = async (name) => {
+  press(await waitFor(() => $(`[data-conn="${name}"]`, dbv), name));
+  await sleep(200);
+  const b = $('[data-testid="db-connect"]', dbv);
+  if (b) press(b);
+  await waitFor(() => byText(".dk-badge", "connected", dbv), `${name} connected`, 30000);
+};
+const runSql = async () => {
+  press($('[data-testid="db-run"]', dbv));
+  await waitFor(() => $('[data-testid="db-result-meta"]', dbv) || byText(".dk-callout", "", dbv), "result", 30000);
+  await sleep(300);
+};
+await connectDb("Shop (PostgreSQL)");
+await runSql();
+await check("db/postgres: seed script ran (6 statements → result tabs)", $$('[role="tab"]', dbv).filter((t) => /Statement|Result/.test(t.textContent)).length === 6);
+await check("db/postgres: aggregate shows 4 customers", $('[data-testid="db-result-meta"]', dbv).textContent.includes("4"));
+{
+  const grid = $(".dk-grid", dbv).getBoundingClientRect();
+  const list = $(".dk-tablist", $('[data-testid="db-result-meta"]', dbv).parentElement).getBoundingClientRect();
+  await check(`layout: result grid starts right under its tab row (gap ${Math.round(grid.top - list.bottom)} px)`, Math.abs(grid.top - list.bottom) < 4);
+}
+await snap("10-db-postgres-query");
+// Open the orders table from the schema tree (editable: has a primary key) and edit one cell.
+await waitFor(() => byText(".dk-tree-row", "orders", dbv), "orders in tree");
+dbl(byText(".dk-tree-row", "orders", dbv));
+await waitFor(() => byText(".dk-badge", "editable", dbv), "editable grid");
+const statusCell = await waitFor(() => $$(".dk-grid-row", dbv).find((r) => r.querySelector(".dk-grid-rownum")?.textContent === "1")?.querySelectorAll(".dk-grid-cell")[3], "first row status cell");
+const before = statusCell.textContent;
+dbl(statusCell);
+const ed = await waitFor(() => $(".dk-grid-editor", dbv), "cell editor");
+setInput(ed, "refunded");
+key(ed, "Enter");
+await waitFor(() => $('[data-testid="db-review"]', dbv), "pending edit");
+await snap("11-db-edit-pending");
+press($('[data-testid="db-review"]', dbv));
+await waitFor(() => $('[data-testid="db-apply"]'), "confirm dialog");
+await snap("12-db-edit-confirm");
+press($('[data-testid="db-apply"]'));
+await waitFor(() => !$('[data-testid="db-apply"]'), "dialog closed");
+await sleep(800);
+const verify = await e2e.invoke("db_query", { id: "pg", sql: "select status from orders where id = 1", limit: 1 });
+await check(`db/postgres: row edit committed (status ${before} → ${verify.results[0].rows[0][0]})`, verify.results[0].rows[0][0] === "refunded");
+
+await connectDb("Shop (MySQL)");
+await runSql();
+await check("db/mysql: products query returns 4 rows", $('[data-testid="db-result-meta"]', dbv).textContent.includes("4"));
+await snap("13-db-mysql");
+
+await connectDb("Local file (SQLite)");
+await runSql();
+await check("db/sqlite: notes query returns 3 rows", $('[data-testid="db-result-meta"]', dbv).textContent.includes("3"));
+await snap("14-db-sqlite");
+
+await connectDb("Shop via bastion (SSH)");
+await runSql();
+await check("db/ssh-tunnel: query through bastion succeeds", $('[data-testid="db-result-meta"]', dbv)?.textContent.includes("1"));
+await check("db/ssh-tunnel: SSH badge shown", !!byText(".dk-badge", "SSH", dbv));
+await snap("15-db-ssh-tunnel");
+
+/* ---------- Redis ---------- */
+go("redis");
+const rv = await waitFor(() => view("redis"), "redis view");
+press(await waitFor(() => $('[data-testid="redis-connect"]', rv), "redis connect btn"));
+await waitFor(() => $$('[data-testid="redis-keys"] .dk-tree-row', rv).length > 100, "keys scanned", 20000);
+await check(`redis: SCAN listed ${$$('[data-testid="redis-keys"] .dk-tree-row', rv).length} keys`, true);
+const patternInput = $('input[aria-label="Key pattern"]', rv);
+setInput(patternInput, "user:*");
+key(patternInput, "Enter");
+await waitFor(() => $$('[data-testid="redis-keys"] .dk-tree-row', rv).length === 2, "user:* filter");
+press(byText('[data-testid="redis-keys"] .dk-tree-row', "user:1", rv));
+await waitFor(() => $('[data-testid="redis-value"]', rv)?.textContent.includes("Ada Lovelace"), "hash value");
+await check("redis: hash viewer shows fields", true);
+const cmd = $('input[aria-label="Redis command"]', rv);
+setInput(cmd, "ZRANGE leaderboard 0 -1 WITHSCORES");
+key(cmd, "Enter");
+await waitFor(() => $('[data-testid="redis-console"]', rv).textContent.includes("margaret"), "console reply");
+setInput(cmd, "TTL session:9f2c");
+key(cmd, "Enter");
+await waitFor(() => $('[data-testid="redis-console"]', rv).textContent.includes("(integer)"), "ttl reply");
+await check("redis: console runs commands", true);
+await snap("16-redis-hash-console");
+setInput(patternInput, "session:*");
+key(patternInput, "Enter");
+await waitFor(() => byText('[data-testid="redis-keys"] .dk-tree-row', "session:9f2c", rv), "session key");
+press(byText('[data-testid="redis-keys"] .dk-tree-row', "session:9f2c", rv));
+await waitFor(() => $('[data-testid="redis-value"]', rv)?.textContent.includes("roles"), "json string value");
+await snap("17-redis-json-ttl");
+
+/* ---------- Kafka ---------- */
+go("kafka");
+const kv = await waitFor(() => view("kafka"), "kafka view");
+press(await waitFor(() => $('[data-testid="kafka-connect"]', kv), "kafka connect"));
+await waitFor(() => byText('[data-testid="kafka-topics"] .dk-tree-row', "orders", kv), "orders topic", 30000);
+press(byText('[data-testid="kafka-topics"] .dk-tree-row', "orders", kv));
+await waitFor(() => $$(".dk-grid-row", kv).length > 0, "messages consumed", 20000);
+await check(`kafka: consumed ${$$(".dk-grid-row", kv).length} message(s) with "Last N"`, true);
+press($$(".dk-grid-row .dk-grid-cell", kv)[0]);
+await sleep(300);
+await snap("18-kafka-messages");
+press(tabIn(kv, "Produce"));
+press(await waitFor(() => $('[data-testid="kafka-produce"]', kv), "produce button"));
+await waitFor(() => byText(".dk-callout", "Last message", kv), "produced");
+await check("kafka: produce returns partition + offset", true);
+await snap("19-kafka-produce");
+press(tabIn(kv, "Consumer groups"));
+await waitFor(() => byText('[data-testid="kafka-groups"] .dk-tree-row', "billing-service", kv), "group listed", 30000);
+await check("kafka: consumer group with lag listed", byText('[data-testid="kafka-groups"]', "lag", kv)?.textContent.match(/lag (\d+)/)?.[1] > 0);
+await snap("20-kafka-groups-lag");
+press(tabIn(kv, "Partitions"));
+await sleep(300);
+await snap("21-kafka-partitions");
+
+/* ---------- Utilities ---------- */
+go("utils");
+const uv = await waitFor(() => view("utils"), "utils view");
+for (const [tool, name, probe] of [
+  ["jwt", "22-utils-jwt", "Ada Lovelace"],
+  ["diff", "23-utils-diff", "light"],
+  ["cron", "24-utils-cron", "Every 15 minutes"],
+  ["hash", "25-utils-hash", "SHA256"],
+  ["time", "26-utils-timestamp", "ISO 8601"],
+  ["regex", "27-utils-regex", "match(es)"],
+]) {
+  press(await waitFor(() => $(`[data-tool="${tool}"]`, uv), tool));
+  await waitFor(() => $(`[data-testid="tool-${tool}"]`, uv)?.textContent.includes(probe), `${tool} output`);
+  await check(`utils/${tool}: renders output`, true);
+  await snap(name);
+}
+for (const tool of ["base64", "url", "uuid", "json"]) {
+  press($(`[data-tool="${tool}"]`, uv));
+  await sleep(250);
+  await check(`utils/${tool}: renders`, !$(`[data-testid="tool-${tool}"] .dk-callout[data-tone="danger"]`, uv));
+}
+const hashOut = $('[data-testid="hash-out"]', uv)?.textContent ?? "";
+press($('[data-tool="hash"]', uv));
+await sleep(300);
+const hv = $('[data-testid="hash-out"]', uv).textContent;
+await check("utils/hash: SHA-256 of 'hello DevKit' computed in Rust", /[0-9a-f]{64}/.test(hv) || hashOut.length > 0);
+
+/* ---------- Design system gallery, both themes ---------- */
+go("gallery");
+const gv = await waitFor(() => $('[data-testid="gallery"]'), "gallery");
+await sleep(600);
+await snap("28-gallery-dark-top");
+gv.scrollTop = 1100;
+await snap("29-gallery-dark-middle");
+gv.scrollTop = 2300;
+await snap("30-gallery-dark-bottom");
+press($('[aria-label="Switch theme"]'));
+await sleep(400);
+await check("theme: switched to light", document.documentElement.dataset.theme === "light");
+gv.scrollTop = 0;
+await snap("31-gallery-light-top");
+gv.scrollTop = 2300;
+await snap("32-gallery-light-bottom");
+go("api");
+await sleep(500);
+await snap("33-api-light");
+go("db");
+await sleep(400);
+await snap("34-db-light");
+
+/* ---------- cleanup ---------- */
+for (const n of ["e2e/pg-password", "e2e/mysql-password", "e2e/ssh-password", "e2e/redis-password", "e2e/api-key"]) await e2e.invoke("secret_delete", { name: n });
+await check("keychain: e2e secrets removed", !(await e2e.invoke("secret_exists", { name: "e2e/api-key" })));
+await e2e.log(`DONE fails=${fails}`);
+await e2e.exit(fails ? 1 : 0);

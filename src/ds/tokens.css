@@ -1,0 +1,188 @@
+/*
+ * DevKit design tokens.
+ * Primitive scales first, then semantic tokens per theme. Components only use the semantic layer.
+ */
+:root {
+  /* ---- Spacing (4px grid) ---- */
+  --space-0: 0;
+  --space-1: 2px;
+  --space-2: 4px;
+  --space-3: 6px;
+  --space-4: 8px;
+  --space-5: 12px;
+  --space-6: 16px;
+  --space-7: 20px;
+  --space-8: 24px;
+  --space-9: 32px;
+  --space-10: 48px;
+
+  /* ---- Type scale ---- */
+  --font-sans: "Inter", "Ubuntu", "Cantarell", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", "Ubuntu Mono", "DejaVu Sans Mono", ui-monospace, monospace;
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 18px;
+  --text-2xl: 22px;
+  --text-3xl: 28px;
+  --leading-tight: 1.25;
+  --leading-normal: 1.5;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* ---- Radius ---- */
+  --radius-xs: 3px;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+  --radius-xl: 14px;
+  --radius-full: 999px;
+
+  /* ---- Motion ---- */
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --dur-fast: 90ms;
+  --dur-base: 160ms;
+  --dur-slow: 260ms;
+
+  /* ---- Sizes ---- */
+  --control-sm: 24px;
+  --control-md: 30px;
+  --control-lg: 36px;
+  --sidebar-w: 52px;
+  --statusbar-h: 24px;
+
+  /* ---- Z layers ---- */
+  --z-dropdown: 50;
+  --z-overlay: 80;
+  --z-modal: 90;
+  --z-toast: 100;
+  --z-tooltip: 110;
+
+  /* ---- Primitive palette (OKLCH) ---- */
+  --accent-h: 190;
+  --gray-h: 255;
+}
+
+/* ================= Dark theme (default) ================= */
+:root,
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-app: oklch(0.17 0.008 var(--gray-h));
+  --bg-surface: oklch(0.205 0.009 var(--gray-h));
+  --bg-raised: oklch(0.24 0.01 var(--gray-h));
+  --bg-sunken: oklch(0.15 0.007 var(--gray-h));
+  --bg-hover: oklch(0.28 0.011 var(--gray-h));
+  --bg-active: oklch(0.32 0.012 var(--gray-h));
+  --bg-overlay: oklch(0.1 0.01 var(--gray-h) / 0.6);
+
+  --border-subtle: oklch(0.27 0.01 var(--gray-h));
+  --border-default: oklch(0.33 0.012 var(--gray-h));
+  --border-strong: oklch(0.45 0.014 var(--gray-h));
+
+  --text-primary: oklch(0.95 0.005 var(--gray-h));
+  --text-secondary: oklch(0.78 0.01 var(--gray-h));
+  --text-muted: oklch(0.6 0.012 var(--gray-h));
+  --text-disabled: oklch(0.45 0.01 var(--gray-h));
+  --text-on-accent: oklch(0.16 0.02 var(--accent-h));
+
+  --accent: oklch(0.78 0.13 var(--accent-h));
+  --accent-hover: oklch(0.84 0.12 var(--accent-h));
+  --accent-subtle: oklch(0.78 0.13 var(--accent-h) / 0.14);
+  --accent-text: oklch(0.82 0.12 var(--accent-h));
+
+  --success: oklch(0.76 0.15 150);
+  --success-subtle: oklch(0.76 0.15 150 / 0.15);
+  --warning: oklch(0.82 0.14 80);
+  --warning-subtle: oklch(0.82 0.14 80 / 0.15);
+  --danger: oklch(0.7 0.18 25);
+  --danger-subtle: oklch(0.7 0.18 25 / 0.15);
+  --info: oklch(0.74 0.12 250);
+  --info-subtle: oklch(0.74 0.12 250 / 0.15);
+
+  /* HTTP method + data-type colours */
+  --method-get: oklch(0.76 0.15 150);
+  --method-post: oklch(0.82 0.14 80);
+  --method-put: oklch(0.74 0.12 250);
+  --method-patch: oklch(0.75 0.13 300);
+  --method-delete: oklch(0.7 0.18 25);
+  --method-other: oklch(0.72 0.02 var(--gray-h));
+
+  --syntax-key: oklch(0.8 0.1 250);
+  --syntax-string: oklch(0.8 0.12 150);
+  --syntax-number: oklch(0.82 0.12 60);
+  --syntax-keyword: oklch(0.76 0.14 310);
+  --syntax-comment: oklch(0.58 0.02 var(--gray-h));
+  --syntax-null: oklch(0.7 0.12 25);
+
+  --shadow-sm: 0 1px 2px oklch(0 0 0 / 0.35);
+  --shadow-md: 0 4px 14px oklch(0 0 0 / 0.4), 0 1px 3px oklch(0 0 0 / 0.3);
+  --shadow-lg: 0 18px 50px oklch(0 0 0 / 0.55), 0 2px 8px oklch(0 0 0 / 0.35);
+  --focus-ring: 0 0 0 2px var(--bg-app), 0 0 0 4px oklch(0.78 0.13 var(--accent-h) / 0.75);
+}
+
+/* ================= Light theme ================= */
+[data-theme="light"] {
+  color-scheme: light;
+  --bg-app: oklch(0.975 0.003 var(--gray-h));
+  --bg-surface: oklch(1 0 0);
+  --bg-raised: oklch(1 0 0);
+  --bg-sunken: oklch(0.955 0.004 var(--gray-h));
+  --bg-hover: oklch(0.935 0.005 var(--gray-h));
+  --bg-active: oklch(0.9 0.007 var(--gray-h));
+  --bg-overlay: oklch(0.2 0.01 var(--gray-h) / 0.35);
+
+  --border-subtle: oklch(0.92 0.005 var(--gray-h));
+  --border-default: oklch(0.87 0.007 var(--gray-h));
+  --border-strong: oklch(0.72 0.01 var(--gray-h));
+
+  --text-primary: oklch(0.22 0.01 var(--gray-h));
+  --text-secondary: oklch(0.4 0.012 var(--gray-h));
+  --text-muted: oklch(0.54 0.012 var(--gray-h));
+  --text-disabled: oklch(0.7 0.01 var(--gray-h));
+  --text-on-accent: oklch(0.99 0 0);
+
+  --accent: oklch(0.55 0.12 var(--accent-h));
+  --accent-hover: oklch(0.5 0.12 var(--accent-h));
+  --accent-subtle: oklch(0.55 0.12 var(--accent-h) / 0.12);
+  --accent-text: oklch(0.47 0.11 var(--accent-h));
+
+  --success: oklch(0.55 0.15 150);
+  --success-subtle: oklch(0.55 0.15 150 / 0.12);
+  --warning: oklch(0.62 0.14 70);
+  --warning-subtle: oklch(0.7 0.14 75 / 0.16);
+  --danger: oklch(0.56 0.2 25);
+  --danger-subtle: oklch(0.56 0.2 25 / 0.1);
+  --info: oklch(0.52 0.15 255);
+  --info-subtle: oklch(0.52 0.15 255 / 0.1);
+
+  --method-get: oklch(0.52 0.15 150);
+  --method-post: oklch(0.58 0.14 65);
+  --method-put: oklch(0.5 0.15 255);
+  --method-patch: oklch(0.5 0.16 300);
+  --method-delete: oklch(0.55 0.2 25);
+  --method-other: oklch(0.5 0.02 var(--gray-h));
+
+  --syntax-key: oklch(0.48 0.15 255);
+  --syntax-string: oklch(0.5 0.14 150);
+  --syntax-number: oklch(0.55 0.15 50);
+  --syntax-keyword: oklch(0.5 0.18 310);
+  --syntax-comment: oklch(0.6 0.02 var(--gray-h));
+  --syntax-null: oklch(0.55 0.18 25);
+
+  --shadow-sm: 0 1px 2px oklch(0.2 0.02 var(--gray-h) / 0.08);
+  --shadow-md: 0 4px 14px oklch(0.2 0.02 var(--gray-h) / 0.1), 0 1px 3px oklch(0.2 0.02 var(--gray-h) / 0.08);
+  --shadow-lg: 0 18px 50px oklch(0.2 0.02 var(--gray-h) / 0.18), 0 2px 8px oklch(0.2 0.02 var(--gray-h) / 0.1);
+  --focus-ring: 0 0 0 2px var(--bg-app), 0 0 0 4px oklch(0.55 0.12 var(--accent-h) / 0.6);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-slow: 0ms;
+  }
+}

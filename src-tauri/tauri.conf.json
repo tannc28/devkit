@@ -1,0 +1,55 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "DevKit",
+  "version": "0.1.0",
+  "identifier": "dev.devkit.app",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "DevKit",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 900,
+        "minHeight": 560,
+        "center": true,
+        "backgroundColor": "#16181d"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "deb",
+      "appimage"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "category": "DeveloperTool",
+    "shortDescription": "All-in-one developer toolbox",
+    "longDescription": "DevKit is a lightweight desktop toolbox for developers: an API client (REST, GraphQL, WebSocket, SSE), a database client (PostgreSQL, MySQL, SQLite), Redis and Kafka browsers, and everyday utilities.",
+    "license": "Apache-2.0",
+    "publisher": "DevKit contributors",
+    "copyright": "Copyright 2026 DevKit contributors",
+    "linux": {
+      "deb": {
+        "section": "devel"
+      }
+    }
+  },
+  "mainBinaryName": "devkit"
+}

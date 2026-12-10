@@ -1,0 +1,41 @@
+DevKit
+Copyright 2026 DevKit contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+DevKit contains no source code copied from other projects. Ideas were taken from
+Bruno, Chapar, Yaak, Hoppscotch, kafbat/kafka-ui, Another Redis Desktop Manager,
+DbGate and Tiny RDM; no code from any of them is included.
+
+The application binary bundles the following third-party software, each under its
+own permissive license:
+
+Frontend (npm)
+  React, React DOM ............................ MIT
+  Radix UI primitives (radix-ui) .............. MIT
+  cmdk ........................................ MIT
+  CodeMirror 6 (@codemirror/*, @lezer/*) ...... MIT
+  @tanstack/react-virtual ..................... MIT
+  react-resizable-panels ...................... MIT
+  zustand ..................................... MIT
+  lucide-react ................................ ISC
+  yaml ........................................ ISC
+  cronstrue, cron-parser ...................... MIT
+  @tauri-apps/api, plugin-dialog, plugin-opener MIT OR Apache-2.0
+
+Backend (Rust crates)
+  tauri and plugins ........................... Apache-2.0 OR MIT
+  tokio, hyper, hyper-util, http-body-util .... MIT
+  rustls, tokio-rustls, rustls-native-certs ... Apache-2.0 OR ISC OR MIT
+  webpki-roots (Mozilla CA list) .............. CDLA-Permissive-2.0
+  tokio-tungstenite ........................... MIT
+  tokio-postgres .............................. MIT OR Apache-2.0
+  tokio-postgres-rustls ....................... MIT
+  mysql_async ................................. MIT OR Apache-2.0
+  rusqlite (bundles SQLite, public domain) .... MIT
+  russh ....................................... Apache-2.0
+  redis-rs .................................... BSD-3-Clause
+  rdkafka (bundles librdkafka, BSD-2-Clause) .. MIT
+  keyring ..................................... MIT OR Apache-2.0
+  RustCrypto (sha1, sha2, md-5, hmac) ......... MIT OR Apache-2.0
+  serde, serde_json, url, uuid, flate2 ........ MIT OR Apache-2.0
