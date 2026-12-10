@@ -7,13 +7,21 @@ BIN=${BIN:-../src-tauri/target/debug/devkit}
 TMP=$(mktemp -d /tmp/devkit-e2e.XXXXXX)
 mkdir -p screenshots
 
+PIDS=()
+trap '[[ ${#PIDS[@]} -gt 0 ]] && kill "${PIDS[@]}" 2>/dev/null; true' EXIT
+
 # Echo server (HTTP / WebSocket / SSE)
 if ! curl -s -o /dev/null 127.0.0.1:58080/status; then
   node echo-server.mjs 58080 >"$TMP/echo.log" 2>&1 &
-  ECHO_PID=$!
-  trap 'kill $ECHO_PID 2>/dev/null || true' EXIT
+  PIDS+=($!)
   sleep 0.5
 fi
+
+# MQTT: one retained message, and a heartbeat every second for the length of the run.
+MPUB=(docker exec devkit-test-mqtt mosquitto_pub -u devkit -P devkit)
+"${MPUB[@]}" -r -q 1 -t devkit/e2e/config -m '{"mode":"auto","interval":1}'
+(i=0; while true; do i=$((i + 1)); "${MPUB[@]}" -t devkit/e2e/heartbeat -m "{\"n\":$i,\"source\":\"run.sh\"}" >/dev/null 2>&1; sleep 1; done) &
+PIDS+=($!)
 
 # Kafka: a topic with messages and a consumer group that has committed part of them (so lag > 0).
 KCLI=(docker run --rm -i --network host --name devkit-test-kafka-cli apache/kafka:3.9.0)

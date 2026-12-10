@@ -4,7 +4,7 @@
 set -euo pipefail
 NET=devkit-test-net
 if [[ "${1:-up}" == "down" ]]; then
-  docker rm -f devkit-test-pg devkit-test-mysql devkit-test-redis devkit-test-kafka devkit-test-ssh >/dev/null 2>&1 || true
+  docker rm -f devkit-test-pg devkit-test-mysql devkit-test-redis devkit-test-kafka devkit-test-ssh devkit-test-mqtt >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   exit 0
 fi
@@ -22,6 +22,21 @@ run devkit-test-kafka -p 127.0.0.1:59092:9092 \
   -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
   -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
   -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 apache/kafka:3.9.0
+
+# MQTT broker: plain 1883 and TLS 8883, password auth (devkit/devkit). The TLS certificate is issued by a throw-away
+# CA for the name mqtt.devkit.test only, so connecting to 127.0.0.1 needs the server-name override to verify.
+MQTT_DIR="$(cd "$(dirname "$0")" && pwd)/.mqtt"
+if [[ ! -f "$MQTT_DIR/server.pem" ]]; then
+  mkdir -p "$MQTT_DIR"
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -subj "/CN=DevKit test CA" -keyout "$MQTT_DIR/ca.key" -out "$MQTT_DIR/ca.pem" 2>/dev/null
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=mqtt.devkit.test" -keyout "$MQTT_DIR/server.key" -out "$MQTT_DIR/server.csr" 2>/dev/null
+  openssl x509 -req -in "$MQTT_DIR/server.csr" -CA "$MQTT_DIR/ca.pem" -CAkey "$MQTT_DIR/ca.key" -CAcreateserial -days 3650 \
+    -extfile <(printf 'subjectAltName=DNS:mqtt.devkit.test') -out "$MQTT_DIR/server.pem" 2>/dev/null
+  printf 'per_listener_settings false\nallow_anonymous false\npassword_file /mosquitto/config/passwd\nlistener 1883\nlistener 8883\ncertfile /mosquitto/config/server.pem\nkeyfile /mosquitto/config/server.key\n' >"$MQTT_DIR/mosquitto.conf"
+  docker run --rm --user "$(id -u):$(id -g)" -v "$MQTT_DIR:/mosquitto/config" eclipse-mosquitto:2 sh -c 'mosquitto_passwd -c -b /mosquitto/config/passwd devkit devkit && chmod 644 /mosquitto/config/passwd'
+  chmod 644 "$MQTT_DIR"/*
+fi
+run devkit-test-mqtt -p 127.0.0.1:51883:1883 -p 127.0.0.1:58883:8883 -v "$MQTT_DIR:/mosquitto/config:ro" eclipse-mosquitto:2
 
 # SSH bastion that can reach devkit-test-pg (for the SSH tunnel check).
 if ! docker image inspect devkit-test-sshd >/dev/null 2>&1; then

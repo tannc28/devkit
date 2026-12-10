@@ -1,6 +1,6 @@
 # DevKit
 
-A light, fast, open-source desktop toolbox for developers: **API client**, **database client**, **Redis** and **Kafka** browsers, and everyday **utilities**, all in one window. Built with Tauri 2 (Rust) and React. Licensed under Apache-2.0.
+A light, fast, open-source desktop toolbox for developers: **API client**, **database client**, **Redis**, **Kafka** and **MQTT** browsers, and everyday **utilities**, all in one window. Built with Tauri 2 (Rust) and React. Licensed under Apache-2.0.
 
 ![API client](docs/screenshots/04-api-chained-bearer.png)
 
@@ -12,9 +12,10 @@ A light, fast, open-source desktop toolbox for developers: **API client**, **dat
 | Database | PostgreSQL, MySQL/MariaDB, SQLite. Saved connections, with passwords in the keychain. Schema tree, and a SQL editor with schema-aware autocomplete. Virtualized result grid with sort, resize, keyboard navigation and copy. Row edits and deletes are reviewed as SQL first, then applied in one transaction that requires exactly one row per statement. Export to CSV/JSON. SSH tunnel with password or key; host keys are checked against `~/.ssh/known_hosts`. Read-only session mode for shared environments. |
 | Redis | Key browser built on `SCAN` (never `KEYS`), with pattern and type filters and TTLs. Type-aware viewers for string (JSON rendered as a tree), hash, list, set, zset and stream. Set or remove a TTL, delete keys, and a command console with history. Works over an SSH tunnel. |
 | Kafka | Topics with partitions and watermarks. Consume from Last N, earliest, latest or a given offset, per partition. Live tail, produce (key, headers, partition), consumer groups with per-partition lag, and create/delete topics. |
+| MQTT | MQTT 3.1.1 over TCP or TLS (CA file, certificate verification switch, server-name/SNI override for brokers reached through a tunnel), username and password from the keychain, optional SSH tunnel. Subscribe to topic filters (`+`, `#`, QoS 0/1) and watch a live, virtualized message stream (time, topic, QoS, retained, size); JSON payloads open in a tree viewer. Pause, clear, and filter by topic text or by a wildcard filter. Publish with QoS and retain. A read-only connection refuses to publish, in the backend, for shared brokers where a publish fires real events. A random `devkit-…` client id is used unless you set one, so DevKit never takes over another client's session. |
 | Utilities | JWT decoder, Base64 (URL-safe), URL encode/parse, UUID v4/v7, timestamp converter (s/ms/µs/ns), JSON format/minify/sort, JSON/text diff, regex tester, cron explainer with next runs, hashes (MD5, SHA-1/256/384/512, HMAC). |
 
-The shell has a `Ctrl+K` command palette, `Ctrl+1…5` to switch modules, `Ctrl+,` for settings, and light, dark and system themes with a choice of accent colour. Modules are lazy-loaded, so the shell paints first. A hidden design-system gallery shows every token and component (`Ctrl+Shift+Alt+D`, or "design system" in the palette).
+The shell has a `Ctrl+K` command palette, `Ctrl+1…6` to switch modules, `Ctrl+,` for settings, and light, dark and system themes with a choice of accent colour. Modules are lazy-loaded, so the shell paints first. A hidden design-system gallery shows every token and component (`Ctrl+Shift+Alt+D`, or "design system" in the palette).
 
 ## Measured on Ubuntu 24.04 (x86_64, 14 cores, 30 GB RAM)
 
@@ -43,7 +44,7 @@ npm run tauri build      # release: .deb + AppImage in src-tauri/target/release/
 ```bash
 npm test                                  # frontend unit tests (vitest)
 cd src-tauri && cargo test                # Rust unit tests
-./e2e/services.sh                         # start throw-away Postgres, MySQL, Redis, Kafka and SSH containers (devkit-test-*)
+./e2e/services.sh                         # start throw-away Postgres, MySQL, Redis, Kafka, MQTT and SSH containers (devkit-test-*)
 npm run tauri build -- --debug --no-bundle --features e2e
 ./e2e/run.sh                              # drive the real app against them; screenshots go to e2e/screenshots/
 ./e2e/services.sh down                    # remove the containers
@@ -58,7 +59,7 @@ DevKit keeps your work in a folder (default `~/Documents/DevKit`, override with 
 ```
 collections/<collection>/<request>.yaml
 environments/<name>.yaml        # variables; secrets: {var: keychain-name}; files: {var: {path, key}}
-connections.yaml                # optional: db / redis / kafka connections, secrets by keychain name
+connections.yaml                # optional: db / redis / kafka / mqtt connections, secrets by keychain name
 ```
 
 `devkit secret set <name>` stores a keychain entry from stdin, for scripted setup.
@@ -70,6 +71,7 @@ connections.yaml                # optional: db / redis / kafka connections, secr
 | ![timeline](docs/screenshots/03-api-timeline.png) | ![websocket](docs/screenshots/06-api-websocket.png) |
 | ![postgres](docs/screenshots/10-db-postgres-query.png) | ![edit confirm](docs/screenshots/12-db-edit-confirm.png) |
 | ![redis](docs/screenshots/16-redis-hash-console.png) | ![kafka lag](docs/screenshots/20-kafka-groups-lag.png) |
+| ![mqtt](docs/screenshots/35-mqtt-messages.png) | ![mqtt tls via ssh](docs/screenshots/37-mqtt-tls-ssh-readonly.png) |
 | ![jwt](docs/screenshots/22-utils-jwt.png) | ![gallery light](docs/screenshots/31-gallery-light-top.png) |
 
 ## Design
@@ -77,6 +79,8 @@ connections.yaml                # optional: db / redis / kafka connections, secr
 The tokens follow the research in [docs/ui-research.md](docs/ui-research.md): neutral OKLCH greys on Radix-like lightness steps, one accent used sparingly, Vitesse syntax colours, 13 px UI type, 28 px controls and 24 px rows.
 
 ## Known gaps
+
+- MQTT 5 and client certificates (mutual TLS) are not supported yet; MQTT over WebSocket neither.
 
 - Kafka over TLS/SASL: librdkafka is built without SSL/SASL, so only plaintext clusters work.
 - The SSH tunnel for Redis is configured through `connections.yaml`; the in-app Redis dialog has no SSH fields yet.
