@@ -2,7 +2,7 @@ import YAML from "yaml";
 import type { KV } from "../../ds/components/layout";
 
 export type RequestKind = "http" | "graphql" | "ws" | "sse";
-export type BodyType = "none" | "json" | "text" | "xml" | "urlencoded" | "form";
+export type BodyType = "none" | "json" | "text" | "xml" | "urlencoded" | "form" | "binary";
 export type AuthType = "none" | "bearer" | "basic" | "apikey";
 
 export interface Auth {
@@ -31,6 +31,19 @@ export interface SetAction {
   enabled: boolean;
 }
 
+/** A multipart field; with `file` set, `value` is a file path read at send time. */
+export interface FormField extends KV {
+  file?: boolean;
+}
+
+export interface RequestBody {
+  type: BodyType;
+  text: string;
+  form: FormField[];
+  /** Path of the file sent as-is by the "binary" body type. */
+  file?: string;
+}
+
 export interface ApiRequest {
   id: string;
   name: string;
@@ -40,7 +53,7 @@ export interface ApiRequest {
   params: KV[];
   headers: KV[];
   auth: Auth;
-  body: { type: BodyType; text: string; form: KV[] };
+  body: RequestBody;
   graphql: { query: string; variables: string };
   pre: SetAction[];
   post: ExtractAction[];
@@ -114,13 +127,22 @@ export function urlWithParams(url: string, params: KV[]): string {
 
 /* ---------------- YAML on disk ---------------- */
 
-const kvOut = (rows: KV[]) => rows.filter((r) => r.key).map((r) => (r.enabled ? { [r.key]: r.value } : { [r.key]: r.value, disabled: true }));
-const kvIn = (rows: unknown): KV[] =>
+// A file field is stored as `name: { file: path }`, so a field literally called "file" stays unambiguous.
+const kvOut = (rows: FormField[]) =>
+  rows
+    .filter((r) => r.key)
+    .map((r) => {
+      const value = r.file ? { file: r.value } : r.value;
+      return r.enabled ? { [r.key]: value } : { [r.key]: value, disabled: true };
+    });
+const kvIn = (rows: unknown): FormField[] =>
   Array.isArray(rows)
     ? rows.map((r: Record<string, unknown>) => {
         const disabled = r.disabled === true;
         const key = Object.keys(r).find((k) => k !== "disabled") ?? "";
-        return { key, value: String(r[key] ?? ""), enabled: !disabled };
+        const v = r[key];
+        if (v && typeof v === "object" && "file" in v) return { key, value: String((v as { file: unknown }).file ?? ""), enabled: !disabled, file: true };
+        return { key, value: String(v ?? ""), enabled: !disabled };
       })
     : [];
 
@@ -131,7 +153,9 @@ export function requestToYaml(r: ApiRequest): string {
   if (r.headers.length) doc.headers = kvOut(r.headers);
   if (r.auth.type !== "none") doc.auth = Object.fromEntries(Object.entries(r.auth).filter(([, v]) => v !== undefined && v !== ""));
   if (r.kind === "graphql") doc.graphql = r.graphql;
-  else if (r.body.type !== "none") doc.body = r.body.type === "urlencoded" || r.body.type === "form" ? { type: r.body.type, form: kvOut(r.body.form) } : { type: r.body.type, text: r.body.text };
+  else if (r.body.type === "urlencoded" || r.body.type === "form") doc.body = { type: r.body.type, form: kvOut(r.body.form) };
+  else if (r.body.type === "binary") doc.body = { type: "binary", file: r.body.file ?? "" };
+  else if (r.body.type !== "none") doc.body = { type: r.body.type, text: r.body.text };
   if (r.pre.length) doc.pre = r.pre;
   if (r.post.length) doc.post = r.post;
   return YAML.stringify(doc, { lineWidth: 0 });
@@ -148,7 +172,7 @@ export function requestFromYaml(text: string, file?: string): ApiRequest {
     params: kvIn(d.params),
     headers: kvIn(d.headers),
     auth: d.auth ?? { type: "none" },
-    body: { type: body.type ?? "none", text: body.text ?? "", form: kvIn(body.form) },
+    body: { type: body.type ?? "none", text: body.text ?? "", form: kvIn(body.form), ...(body.file !== undefined ? { file: String(body.file) } : {}) },
     graphql: d.graphql ?? { query: "", variables: "{}" },
     pre: d.pre ?? [],
     post: d.post ?? [],

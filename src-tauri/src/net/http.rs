@@ -1,7 +1,7 @@
 //! HTTP client built directly on hyper so every phase can be timed for real:
 //! DNS lookup, TCP connect, TLS handshake, time to first byte, download.
 use crate::error::{AppError, AppResult};
-use crate::net::tls;
+use crate::net::{body, tls};
 use base64::Engine;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -29,8 +29,14 @@ pub struct HttpRequest {
     pub headers: Vec<(String, String)>,
     /// Text body (most requests).
     pub body: Option<String>,
-    /// Binary body, base64 encoded (file uploads); wins over `body`.
+    /// Binary body, base64 encoded; wins over `body`.
     pub body_base64: Option<String>,
+    /// Raw body read from this file at send time; wins over `body_base64` and `body`.
+    #[serde(default)]
+    pub body_file: Option<String>,
+    /// multipart/form-data built at send time (file parts read from disk); wins over every other body.
+    #[serde(default)]
+    pub multipart: Option<body::Multipart>,
     #[serde(default = "default_timeout")]
     pub timeout_ms: u64,
     #[serde(default = "yes")]
@@ -278,12 +284,21 @@ pub async fn execute(req: HttpRequest) -> AppResult<HttpResponse> {
         return Err(AppError::msg(format!("unsupported scheme '{}': use http or https", url.scheme())));
     }
     let mut method = req.method.clone();
-    let mut body: Bytes = match (&req.body_base64, &req.body) {
-        (Some(b64), _) => Bytes::from(base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| AppError::msg(format!("body base64: {e}")))?),
-        (None, Some(s)) => Bytes::from(s.clone()),
-        _ => Bytes::new(),
-    };
     let mut headers = req.headers.clone();
+    let mut body: Bytes = if let Some(m) = &req.multipart {
+        body::multipart_body(m).await?
+    } else if let Some(path) = &req.body_file {
+        if !headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+            headers.push(("Content-Type".into(), body::mime_for(path).into()));
+        }
+        body::file_body(path).await?
+    } else {
+        match (&req.body_base64, &req.body) {
+            (Some(b64), _) => Bytes::from(base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| AppError::msg(format!("body base64: {e}")))?),
+            (None, Some(s)) => Bytes::from(s.clone()),
+            _ => Bytes::new(),
+        }
+    };
     let mut hops = Vec::new();
     loop {
         let conn = connect(&url, req.verify_tls, Alpn::H2AndH1).await?;
@@ -419,7 +434,7 @@ pub(crate) mod tests {
     }
 
     fn req(url: String) -> HttpRequest {
-        HttpRequest { method: "GET".into(), url, headers: vec![], body: None, body_base64: None, timeout_ms: 5000, follow_redirects: true, max_redirects: 5, verify_tls: true }
+        HttpRequest { method: "GET".into(), url, headers: vec![], body: None, body_base64: None, body_file: None, multipart: None, timeout_ms: 5000, follow_redirects: true, max_redirects: 5, verify_tls: true }
     }
 
     #[tokio::test]
@@ -479,6 +494,37 @@ pub(crate) mod tests {
         let res = execute(req(base)).await.unwrap();
         assert_eq!(res.body.as_deref(), Some("hello gzip world"));
         assert!(res.body_size != res.decoded_size);
+    }
+
+    #[tokio::test]
+    async fn binary_file_body_is_sent_with_guessed_type() {
+        let base = serve(|head| {
+            let ok = head.starts_with("PUT /blob") && head.to_lowercase().contains("content-type: image/png") && head.to_lowercase().contains("content-length: 6");
+            if ok { b"HTTP/1.1 204 No Content\r\n\r\n".to_vec() } else { b"HTTP/1.1 400 Bad\r\ncontent-length: 0\r\n\r\n".to_vec() }
+        })
+        .await;
+        let dir = std::env::temp_dir().join(format!("devkit-http-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.png");
+        std::fs::write(&f, [0x89, b'P', b'N', b'G', 0, 7]).unwrap();
+        let mut r = req(format!("{base}/blob"));
+        r.method = "PUT".into();
+        r.body_file = Some(f.to_string_lossy().to_string());
+        assert_eq!(execute(r).await.unwrap().status, 204);
+    }
+
+    #[tokio::test]
+    async fn binary_response_is_base64() {
+        let base = serve(|_| {
+            let mut out = b"HTTP/1.1 200 OK\r\ncontent-type: image/png\r\ncontent-length: 4\r\n\r\n".to_vec();
+            out.extend_from_slice(&[0x89, b'P', 0xff, 0]);
+            out
+        })
+        .await;
+        let res = execute(req(base)).await.unwrap();
+        assert!(res.body.is_none());
+        assert_eq!(res.body_base64.as_deref(), Some("iVD/AA=="));
+        assert_eq!(res.decoded_size, 4);
     }
 
     #[tokio::test]

@@ -55,7 +55,7 @@ if (!sessionStorage.getItem("e2e-seeded")) {
   await e2e.invoke("secret_set", { name: "e2e/redis-password", value: "devkit" });
   await e2e.invoke("secret_set", { name: "e2e/api-key", value: "k-12345-from-keychain" });
   await e2e.invoke("secret_set", { name: "e2e/mqtt-password", value: "devkit" });
-  await e2e.invoke("ws_write", { root, path: "environments/local.yaml", content: "name: local\nvariables:\n  - baseUrl: http://127.0.0.1:58080\n  - user: ada\nsecrets:\n  apiKey: e2e/api-key\n" });
+  await e2e.invoke("ws_write", { root, path: "environments/local.yaml", content: `name: local\nvariables:\n  - baseUrl: http://127.0.0.1:58080\n  - user: ada\n  - tmp: ${E2E_TMP}\nsecrets:\n  apiKey: e2e/api-key\n` });
   await e2e.invoke("ws_write", { root, path: "environments/staging.yaml", content: "name: staging\nvariables:\n  - baseUrl: https://staging.example.invalid\n" });
   const R = (o) => ({ id: crypto.randomUUID(), kind: "http", method: "GET", params: [], headers: [], auth: { type: "none" }, body: { type: "none", text: "", form: [] }, graphql: { query: "", variables: "{}" }, pre: [], post: [], ...o });
   const login = R({ name: "Login", method: "POST", url: "{{baseUrl}}/login", headers: [{ key: "X-Api-Key", value: "{{apiKey}}", enabled: true }], body: { type: "json", text: '{\n  "user": "{{user}}",\n  "requestId": "{{uuid}}"\n}', form: [] }, post: [{ from: "json", path: "data.token", variable: "token", enabled: true }] });
@@ -64,7 +64,19 @@ if (!sessionStorage.getItem("e2e-seeded")) {
   const ws = R({ name: "Echo socket", kind: "ws", url: "ws://127.0.0.1:58080/ws" });
   const sse = R({ name: "Ticks", kind: "sse", url: "{{baseUrl}}/sse" });
   const gz = R({ name: "Gzip + redirect", url: "{{baseUrl}}/redirect" });
-  localStorage.setItem("devkit.api.tabs", JSON.stringify([login, me, gql, ws, sse, gz]));
+  // Binary responses and file uploads.
+  const media = [
+    ["PNG image", "/media/png"],
+    ["Octet stream", "/media/octet"],
+    ["WebM video", "/media/webm"],
+    ["WAV audio", "/media/wav"],
+    ["PDF document", "/media/pdf"],
+    ["HTML page", "/media/html"],
+    ["Big download", "/media/big"],
+  ].map(([name, path]) => R({ name, url: `{{baseUrl}}${path}` }));
+  const upForm = R({ name: "Upload form", method: "POST", url: "{{baseUrl}}/upload", body: { type: "form", text: "", form: [{ key: "title", value: "hello", enabled: true }] } });
+  const upRaw = R({ name: "Upload raw", method: "PUT", url: "{{baseUrl}}/upload", body: { type: "binary", text: "", form: [], file: "{{tmp}}/upload.bin" } });
+  localStorage.setItem("devkit.api.tabs", JSON.stringify([login, me, gql, ws, sse, gz, ...media, upForm, upRaw]));
   localStorage.setItem("devkit.api.activeEnv", "local");
   localStorage.setItem("devkit.module", "api");
   localStorage.setItem("devkit.settings", JSON.stringify({ state: { theme: "dark", accentHue: 190, density: "comfortable", workspaceRoot: root, requestTimeoutMs: 30000, queryRowLimit: 1000 }, version: 0 }));
@@ -193,6 +205,118 @@ await sleep(400);
 press($('[data-testid="send"]', api));
 await waitFor(() => $('[data-testid="response-meta"]', api)?.textContent.includes("200"), "curl request 200");
 await check("api: imported cURL request runs (POST /echo)", api.textContent.includes("imported"));
+
+/* ---------- API: binary responses and file uploads ---------- */
+const respPane = () => $('[data-testid="response-meta"]', api)?.parentElement;
+async function sendTab(name, timeout = 20000) {
+  press(tabIn(api, name));
+  await sleep(250);
+  press($('[data-testid="send"]', api));
+  await waitFor(() => $('[data-testid="response-meta"]', api) && $('[data-testid="send"]', api), `${name} response`, timeout);
+  await sleep(200);
+}
+const facts = () => $('[data-testid="preview-facts"]', api)?.textContent ?? "";
+
+await sendTab("PNG image");
+const img = await waitFor(() => {
+  const i = $('[data-testid="preview-image"]', api);
+  return i?.complete && i.naturalWidth ? i : null;
+}, "png decoded");
+await check(`api/binary: PNG previewed from a blob URL (${img.naturalWidth}×${img.naturalHeight}, ${facts()})`, img.naturalWidth === 64 && img.naturalHeight === 40 && img.src.startsWith("blob:") && facts().includes("64×40"));
+await check("api/binary: Save body action present", !!$('[data-testid="save-body"]', api));
+await snap("40-api-binary-png");
+
+await sendTab("Octet stream");
+await waitFor(() => $('[data-testid="preview-image"]', api)?.naturalWidth, "sniffed png decoded");
+await check(`api/binary: octet-stream body sniffed as PNG (${facts()})`, $('[data-testid="body-preview"]', api).dataset.kind === "image" && facts().startsWith("image/png"));
+press(byText('[role="radio"]', "Hex", respPane()));
+await sleep(300);
+await check("api/binary: hex view shows the PNG signature", api.textContent.includes("89 50 4e 47 0d 0a 1a 0a") && api.textContent.includes("|.PNG"));
+await snap("41-api-binary-hex");
+
+await sendTab("WebM video");
+const vid = await waitFor(() => {
+  const v = $('[data-testid="preview-video"]', api);
+  return v && (v.readyState >= 1 || v.error) ? v : null;
+}, "video metadata", 20000);
+await check(`api/binary: WebM (VP8) video loads (${vid.videoWidth}×${vid.videoHeight}, ${vid.duration?.toFixed?.(2)} s, error ${vid.error?.code ?? "none"})`, !vid.error && vid.videoWidth === 160 && vid.videoHeight === 90);
+vid.currentTime = 1;
+await waitFor(() => vid.readyState >= 2 && !vid.seeking, "video frame", 10000).catch(() => {});
+await snap("42-api-binary-video");
+
+await sendTab("WAV audio");
+const aud = await waitFor(() => {
+  const a = $('[data-testid="preview-audio"]', api);
+  return a && (a.readyState >= 1 || a.error) ? a : null;
+}, "audio metadata", 20000);
+await check(`api/binary: WAV audio loads (${aud.duration?.toFixed?.(2)} s, error ${aud.error?.code ?? "none"})`, !aud.error && Math.abs(aud.duration - 1) < 0.05);
+await snap("43-api-binary-audio");
+
+await sendTab("PDF document");
+const pdf = await waitFor(() => $('[data-testid="preview-pdf"]', api), "pdf frame");
+await sleep(2500);
+let pdfProbe;
+try {
+  const d = pdf.contentDocument;
+  pdfProbe = d ? `same-origin doc: url=${d.URL} title=${JSON.stringify(d.title)} body=${d.body?.innerHTML.length ?? 0} chars, embeds=${d.querySelectorAll("embed,object,iframe").length}` : "cross-origin document (no access)";
+} catch (e) {
+  pdfProbe = `access throws: ${e.message}`;
+}
+await e2e.log(`pdf probe: ${pdfProbe}`);
+await check("api/binary: PDF body shown in the PDF view", !!pdf);
+await snap("44-api-binary-pdf");
+
+await sendTab("HTML page");
+await check("api/binary: HTML opens as source by default", !$('[data-testid="preview-html"]', api) && api.textContent.includes("Hello from HTML"));
+press(byText('[role="radio"]', "Preview", respPane()));
+const frame = await waitFor(() => $('[data-testid="preview-html"]', api), "html preview");
+await check("api/binary: HTML preview is a sandboxed iframe (no scripts, opaque origin)", frame.getAttribute("sandbox") === "" && frame.srcdoc.includes('<base href="http://127.0.0.1:58080/media/html">') && frame.contentDocument === null);
+await snap("45-api-binary-html");
+
+{
+  const t0 = performance.now();
+  await sendTab("Big download", 120000);
+  await waitFor(() => $('[data-testid="truncated-note"]', api), "truncation note", 30000);
+  const ms = Math.round(performance.now() - t0);
+  const meta = $('[data-testid="response-meta"]', api).textContent;
+  await check(`api/binary: 65 MiB body cut at 64 MiB, flagged (${ms} ms send→render; meta "${meta}")`, meta.includes("TRUNCATED") && meta.includes("64.00 MB") && $('[data-testid="truncated-note"]', api).textContent.includes("64.00 MB") && $('[data-testid="hex-view"]', api)?.textContent.startsWith("00000000  ff ff"));
+  await snap("46-api-binary-truncated");
+}
+
+// Uploads: a 300 000-byte file written through the backend, then sent as a multipart file field and as a raw body.
+const upBytes = new Uint8Array(300000).map((_, i) => (i * 131 + (i >> 9)) & 255);
+let bin = "";
+for (let i = 0; i < upBytes.length; i += 0x8000) bin += String.fromCharCode(...upBytes.subarray(i, i + 0x8000));
+await e2e.invoke("save_body", { path: `${E2E_TMP}/upload.bin`, base64: btoa(bin) });
+const upSha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", upBytes))].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+press(tabIn(api, "Upload form"));
+await sleep(250);
+press(tabIn(api, "Body"));
+const newKey = await waitFor(() => $('input[aria-label="Field 2"]', api), "blank multipart row");
+setInput(newKey, "file");
+await sleep(150);
+press(await waitFor(() => byText('[role="radio"]', "File", $('[aria-label="Field 2 kind"]', api)), "file kind toggle"));
+const pathInput = await waitFor(() => $('input[aria-label="File for field 2"]', api), "file path input");
+setInput(pathInput, `${E2E_TMP}/upload.bin`);
+await waitFor(() => $('[data-testid="file-size"]', api)?.textContent === "293.0 KB", "file size shown");
+await check("api/upload: picked file shows its size (293.0 KB)", true);
+await snap("47-api-upload-form-editor");
+press($('[data-testid="send"]', api));
+await waitFor(() => $('[data-testid="response-meta"]', api)?.textContent.includes("200"), "multipart upload response");
+await sleep(300);
+{
+  const text = respPane().textContent;
+  await check(`api/upload: multipart file field arrives intact (size 300000, sha256 ${upSha.slice(0, 12)}…)`, text.includes(upSha) && text.includes("300000") && text.includes('"filename": "upload.bin"') && text.includes('"value": "hello"'));
+}
+await snap("48-api-upload-form-response");
+
+await sendTab("Upload raw");
+{
+  const text = respPane().textContent;
+  await check("api/upload: binary file body arrives intact with a guessed Content-Type", text.includes(upSha) && text.includes('"kind": "raw"') && text.includes('"contentType": "application/octet-stream"'));
+}
+await snap("49-api-upload-raw");
 
 // Command palette
 window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));

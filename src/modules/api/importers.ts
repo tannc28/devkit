@@ -1,6 +1,6 @@
 import YAML from "yaml";
 import { parseCurl } from "./curl";
-import { newRequest, paramsFromUrl, type ApiRequest, type Auth } from "./model";
+import { newRequest, paramsFromUrl, type ApiRequest, type Auth, type FormField } from "./model";
 import type { KV } from "../../ds/components/layout";
 
 export interface ImportedCollection {
@@ -14,6 +14,14 @@ export interface ImportedCollection {
 
 type PmKV = { key: string; value?: string; disabled?: boolean };
 const pmKv = (list?: PmKV[]): KV[] => (list ?? []).map((h) => ({ key: h.key, value: h.value ?? "", enabled: !h.disabled }));
+
+/** Postman keeps a file's path in `src` (a string, or an array when several files were picked). */
+const pmSrc = (src: unknown): string => (Array.isArray(src) ? String(src[0] ?? "") : typeof src === "string" ? src : "");
+
+function pmFormField(f: any): FormField {
+  if (f.type === "file") return { key: f.key, value: pmSrc(f.src), enabled: !f.disabled, file: true };
+  return { key: f.key, value: f.value ?? "", enabled: !f.disabled };
+}
 
 function pmAuth(a: any): Auth {
   if (!a || a.type === "noauth") return { type: "none" };
@@ -52,7 +60,8 @@ export function importPostman(json: string): ImportedCollection {
         const lang = b.options?.raw?.language;
         req.body = { type: lang === "json" || /^\s*[[{]/.test(b.raw ?? "") ? "json" : lang === "xml" ? "xml" : "text", text: b.raw ?? "", form: [] };
       } else if (b?.mode === "urlencoded") req.body = { type: "urlencoded", text: "", form: pmKv(b.urlencoded) };
-      else if (b?.mode === "formdata") req.body = { type: "form", text: "", form: pmKv((b.formdata ?? []).filter((f: any) => f.type !== "file")) };
+      else if (b?.mode === "formdata") req.body = { type: "form", text: "", form: (b.formdata ?? []).map(pmFormField) };
+      else if (b?.mode === "file") req.body = { type: "binary", text: "", form: [], file: pmSrc(b.file?.src) };
       else if (b?.mode === "graphql") {
         req.kind = "graphql";
         req.graphql = { query: b.graphql?.query ?? "", variables: b.graphql?.variables || "{}" };
