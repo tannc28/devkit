@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Workflow, Plug, Plus, RefreshCw, Send, Download, Radio, Trash2, Users } from "lucide-react";
 import { Badge, Button, Callout, DataGrid, Dialog, EmptyState, Field, IconButton, Input, JsonViewer, KeyValueEditor, Panel, Segmented, Select, Slider, Split, Tabs, Toolbar, toast, Toggle, useRegisterCommands, confirmDialog, type KV } from "../../ds";
 import { CodeEditor } from "../../ds/components/code";
-import { errorText, kafka, uid, type KafkaConfigWire, type KGroup, type KMessage, type KTopic } from "../../lib/ipc";
+import { errorText, kafka, secrets, uid, type KafkaConfigWire, type KGroup, type KMessage, type KTopic } from "../../lib/ipc";
 import { loadWorkspaceConnections, mergeConnections } from "../../lib/connections";
 import { persisted } from "../../lib/settings";
 
@@ -441,6 +441,10 @@ function CreateTopic({ onClose, onCreate }: { onClose: () => void; onCreate: (na
 
 function KafkaConnDialog({ conn, onClose, onSave }: { conn: SavedKafka; onClose: () => void; onSave: (c: SavedKafka) => void }) {
   const [c, setC] = useState(structuredClone(conn));
+  const [pw, setPw] = useState("");
+  const proto = c.config.securityProtocol ?? "PLAINTEXT";
+  const sasl = proto.startsWith("SASL");
+  const ssl = proto.endsWith("SSL");
   const set = (p: Partial<KafkaConfigWire>) => setC({ ...c, config: { ...c.config, ...p } });
   return (
     <Dialog
@@ -451,7 +455,15 @@ function KafkaConnDialog({ conn, onClose, onSave }: { conn: SavedKafka; onClose:
         <Button
           variant="primary"
           data-testid="kafka-save"
-          onClick={() => onSave(c)}
+          onClick={async () => {
+            const out = structuredClone(c);
+            if (pw) {
+              const name = out.config.saslPasswordSecret || `kafka/${out.id}/sasl-password`;
+              await secrets.set(name, pw);
+              out.config.saslPasswordSecret = name;
+            }
+            onSave(out);
+          }}
         >
           Save
         </Button>
@@ -464,6 +476,49 @@ function KafkaConnDialog({ conn, onClose, onSave }: { conn: SavedKafka; onClose:
         <Field label="Bootstrap servers" hint="Comma-separated host:port list.">
           <Input mono value={c.config.bootstrap} onChange={(e) => set({ bootstrap: e.target.value })} aria-label="Bootstrap servers" />
         </Field>
+        <Field label="Security">
+          <Segmented
+            value={proto}
+            onChange={(v) => set({ securityProtocol: v })}
+            options={[
+              { value: "PLAINTEXT", label: "Plaintext" },
+              { value: "SSL", label: "TLS" },
+              { value: "SASL_PLAINTEXT", label: "SASL" },
+              { value: "SASL_SSL", label: "SASL + TLS" },
+            ]}
+            ariaLabel="Security protocol"
+          />
+        </Field>
+        {sasl && (
+          <div className="row" style={{ alignItems: "flex-start" }}>
+            <div style={{ width: 170 }}>
+              <Field label="Mechanism">
+                <Select value={c.config.saslMechanism ?? "SCRAM-SHA-512"} onChange={(v) => set({ saslMechanism: v })} options={["PLAIN", "SCRAM-SHA-256", "SCRAM-SHA-512"].map((v) => ({ value: v, label: v }))} ariaLabel="SASL mechanism" />
+              </Field>
+            </div>
+            <div className="grow">
+              <Field label="Username">
+                <Input mono value={c.config.saslUsername ?? ""} onChange={(e) => set({ saslUsername: e.target.value })} aria-label="SASL username" />
+              </Field>
+            </div>
+            <div className="grow">
+              <Field label="Password" hint={c.config.saslPasswordSecret ? `In keychain as ${c.config.saslPasswordSecret}` : "Saved to the OS keychain."}>
+                <Input type="password" value={pw} onChange={(e) => setPw(e.target.value)} aria-label="SASL password" />
+              </Field>
+            </div>
+          </div>
+        )}
+        {ssl && (
+          <>
+            <Field label="CA certificate (PEM)" hint="For clusters signed by their own CA. Empty = system trust store.">
+              <Input mono value={c.config.sslCaFile ?? ""} onChange={(e) => set({ sslCaFile: e.target.value })} placeholder="~/certs/kafka-ca.pem" aria-label="CA file" />
+            </Field>
+            <div className="row">
+              <Toggle checked={c.config.verifyTls !== false} onChange={(v) => set({ verifyTls: v })} label="Verify certificate" />
+              <Toggle checked={c.config.verifyHostname !== false} onChange={(v) => set({ verifyHostname: v })} label="Check host name" />
+            </div>
+          </>
+        )}
       </div>
     </Dialog>
   );

@@ -28,7 +28,9 @@ for (const c of conns.redis ?? []) {
 for (const c of conns.kafka ?? []) {
   try {
     const i = await e2e.invoke("kafka_connect", { id: c.id, config: c.config });
-    await row("kafka", c.name, true, `${i.brokers.length} broker(s) · ${i.topicCount} topics`);
+    const topics = await e2e.invoke("kafka_topics", { id: c.id });
+    const msgs = topics.reduce((n, t) => n + t.messages, 0);
+    await row("kafka", c.name, true, `${i.brokers.length} broker(s) · ${topics.length} topics · ${msgs} messages retained`);
     await e2e.invoke("kafka_disconnect", { id: c.id });
   } catch (e) {
     await row("kafka", c.name, false, String(e).slice(0, 160));

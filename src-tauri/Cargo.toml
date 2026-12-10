@@ -54,7 +54,8 @@ russh = { version = "0.66", default-features = false, features = ["ring", "flate
 
 # Redis + Kafka
 redis = { version = "1", default-features = false, features = ["tokio-comp", "acl", "streams"] }
-rdkafka = { version = "0.40", default-features = false, features = ["tokio", "libz-static"] }
+# "ssl" links the system OpenSSL: needed for SSL / SASL_SSL and for SCRAM (PLAIN and SCRAM need no Cyrus SASL).
+rdkafka = { version = "0.40", default-features = false, features = ["tokio", "libz-static", "ssl"] }
 
 # Secrets in the OS keychain
 keyring = "4"

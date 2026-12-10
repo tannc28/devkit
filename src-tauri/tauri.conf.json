@@ -47,7 +47,10 @@
     "copyright": "Copyright 2026 DevKit contributors",
     "linux": {
       "deb": {
-        "section": "devel"
+        "section": "devel",
+        "depends": [
+          "libssl3t64 | libssl3"
+        ]
       }
     }
   },

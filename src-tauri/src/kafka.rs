@@ -26,6 +26,13 @@ pub struct KafkaConfig {
     pub sasl_mechanism: Option<String>,
     pub sasl_username: Option<String>,
     pub sasl_password_secret: Option<String>,
+    /// PEM file with the CA that signed the brokers' certificates (self-signed clusters).
+    pub ssl_ca_file: Option<String>,
+    /// Verify the broker certificate chain (default true).
+    pub verify_tls: Option<bool>,
+    /// Check that the certificate name matches the broker host (default true). Clusters whose
+    /// certificates name the container (CN=kafka-1) instead of the public host need this off.
+    pub verify_hostname: Option<bool>,
 }
 
 impl KafkaConfig {
@@ -43,6 +50,17 @@ impl KafkaConfig {
         }
         if let Some(n) = self.sasl_password_secret.as_deref().filter(|s| !s.is_empty()) {
             c.set("sasl.password", crate::secrets::require(n)?);
+        }
+        if self.security_protocol.as_deref().is_some_and(|p| p.ends_with("SSL")) {
+            if let Some(ca) = self.ssl_ca_file.as_deref().filter(|s| !s.is_empty()) {
+                c.set("ssl.ca.location", crate::files::expand_home(ca).to_string_lossy().to_string());
+            }
+            if self.verify_tls == Some(false) {
+                c.set("enable.ssl.certificate.verification", "false");
+            }
+            if self.verify_tls == Some(false) || self.verify_hostname == Some(false) {
+                c.set("ssl.endpoint.identification.algorithm", "none");
+            }
         }
         Ok(c)
     }

@@ -214,6 +214,9 @@ export interface KafkaConfigWire {
   saslMechanism?: string;
   saslUsername?: string;
   saslPasswordSecret?: string;
+  sslCaFile?: string;
+  verifyTls?: boolean;
+  verifyHostname?: boolean;
 }
 export interface KPartition {
   id: number;
