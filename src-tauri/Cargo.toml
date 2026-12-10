@@ -1,6 +1,6 @@
 [package]
 name = "devkit"
-version = "0.1.0"
+version = "0.1.1"
 description = "DevKit: an all-in-one developer toolbox (API, Database, Redis, Kafka, MQTT, Utilities)"
 authors = ["DevKit contributors"]
 license = "Apache-2.0"
