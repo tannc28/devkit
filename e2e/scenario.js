@@ -57,6 +57,7 @@ if (!sessionStorage.getItem("e2e-seeded")) {
   await e2e.invoke("secret_set", { name: "e2e/redis-password", value: "devkit" });
   await e2e.invoke("secret_set", { name: "e2e/api-key", value: "k-12345-from-keychain" });
   await e2e.invoke("secret_set", { name: "e2e/mqtt-password", value: "devkit" });
+  await e2e.invoke("secret_set", { name: "e2e/mongo-password", value: "devkit" });
   await e2e.invoke("ws_write", { root, path: "environments/local.yaml", content: `name: local\nvariables:\n  - baseUrl: http://127.0.0.1:58080\n  - user: ada\n  - tmp: ${E2E_TMP}\nsecrets:\n  apiKey: e2e/api-key\n` });
   for (const n of ["alpha", "beta", "gamma"]) await e2e.invoke("ws_write", { root, path: `collections/pings/ping-${n}.yaml`, content: `name: Ping ${n}\nkind: http\nmethod: GET\nurl: "{{baseUrl}}/echo?ping=${n}"\n` });
   await e2e.invoke("ws_write", { root, path: "environments/staging.yaml", content: "name: staging\nvariables:\n  - baseUrl: https://staging.example.invalid\n" });
@@ -89,7 +90,20 @@ if (!sessionStorage.getItem("e2e-seeded")) {
   const viaSsh = { id: "pgssh", name: "Shop via bastion (SSH)", config: { kind: "postgres", host: "devkit-test-pg", port: 5432, user: "postgres", passwordSecret: "e2e/pg-password", database: "shop", ssl: "disable", ssh: { host: "127.0.0.1", port: 52222, user: "devkit", auth: "password", passwordSecret: "e2e/ssh-password" } } };
   const ms = { id: "ms", name: "Billing (SQL Server)", config: { kind: "mssql", host: "127.0.0.1", port: 51433, user: "sa", passwordSecret: "e2e/mssql-password", database: "billing", ssl: "disable", ssh: null } };
   const ch = { id: "ch", name: "Events (ClickHouse)", config: { kind: "clickhouse", host: "127.0.0.1", port: 58123, user: "default", passwordSecret: "e2e/clickhouse-password", database: "shop", ssl: "disable", ssh: null } };
-  localStorage.setItem("devkit.db.connections", JSON.stringify([pg, my, lite, viaSsh, ms, ch]));
+  const mg = { id: "mongo", name: "Orders (MongoDB)", config: { kind: "mongo", host: "127.0.0.1", port: 57017, user: "devkit", passwordSecret: "e2e/mongo-password", database: "shop", ssl: "disable", ssh: null } };
+  localStorage.setItem("devkit.db.connections", JSON.stringify([pg, my, lite, viaSsh, ms, ch, mg]));
+  // MongoDB seed through the app's backend: 120 orders with typed fields (Decimal128, Date, Int64, nested, arrays).
+  await e2e.invoke("mongo_connect", { id: "mongo-seed", config: mg.config });
+  await e2e.invoke("mongo_run_command", { id: "mongo-seed", db: "shop", command: JSON.stringify({ dropDatabase: 1 }) });
+  const statuses = ["created", "paid", "shipped", "cancelled"];
+  const orders = Array.from({ length: 120 }, (_, i) => {
+    const n = i + 1;
+    return { n, status: statuses[n % 4], total: { $numberDecimal: `${(n * 7) % 500}.${String(n % 100).padStart(2, "0")}` }, placedAt: { $date: new Date(Date.UTC(2026, 0, 1) + n * 3600_000).toISOString() }, views: { $numberLong: String(n * 1000) }, customer: { name: ["Ada", "Grace", "Linus", "Margaret"][n % 4], tier: n % 3 ? "free" : "pro" }, items: [{ sku: `SKU-${n % 7}`, qty: (n % 3) + 1 }] };
+  });
+  await e2e.invoke("mongo_run_command", { id: "mongo-seed", db: "shop", command: JSON.stringify({ insert: "orders", documents: orders }) });
+  await e2e.invoke("mongo_run_command", { id: "mongo-seed", db: "shop", command: JSON.stringify({ insert: "customers", documents: [{ name: "Ada", tier: "pro" }, { name: "Grace", tier: "team" }] }) });
+  await e2e.invoke("mongo_run_command", { id: "mongo-seed", db: "shop", command: JSON.stringify({ createIndexes: "orders", indexes: [{ key: { status: 1 }, name: "status_1" }] }) });
+  await e2e.invoke("mongo_disconnect", { id: "mongo-seed" });
   // SQL Server starts with only system databases: create the one the console seeds, through the app's backend.
   await e2e.invoke("db_connect", { id: "ms-seed", config: { ...ms.config, database: "master" } });
   await e2e.invoke("db_query", { id: "ms-seed", sql: "IF DB_ID('billing') IS NULL CREATE DATABASE billing" });
@@ -119,7 +133,7 @@ SELECT v.name, count(*) AS invoices, sum(i.amount) AS total FROM dbo.invoices i 
 CREATE TABLE events (id UInt64, kind LowCardinality(String), user String, amount Decimal(10, 2), at DateTime, INDEX ix_kind kind TYPE set(10) GRANULARITY 4) ENGINE = MergeTree ORDER BY (kind, id);
 INSERT INTO events SELECT number, ['view', 'cart', 'buy'][number % 3 + 1], concat('u', toString(number % 50)), number % 100 / 4, toDateTime('2026-01-01 00:00:00') + number * 60 FROM numbers(3000);
 SELECT kind, count() AS n, sum(amount) AS revenue FROM events GROUP BY kind ORDER BY kind;`;
-  localStorage.setItem("devkit.db.sql", JSON.stringify({ pg: seedPg, my: seedMy, lite: seedLite, pgssh: "SELECT inet_server_addr() AS server_ip, current_user, version();", ms: seedMs, ch: seedCh }));
+  localStorage.setItem("devkit.db.sql", JSON.stringify({ pg: seedPg, my: seedMy, lite: seedLite, pgssh: "SELECT inet_server_addr() AS server_ip, current_user, version();", ms: seedMs, ch: seedCh, mongo: "db.orders.find({ status: 'paid' }).sort({ n: -1 }).limit(5)" }));
   localStorage.setItem("devkit.redis.connections", JSON.stringify([{ id: "r1", name: "Local Redis", config: { host: "127.0.0.1", port: 56379, db: 0, passwordSecret: "e2e/redis-password" } }]));
   localStorage.setItem("devkit.kafka.connections", JSON.stringify([{ id: "k1", name: "Local Kafka", config: { bootstrap: "127.0.0.1:59092" } }]));
   localStorage.setItem("devkit.mqtt.connections", JSON.stringify([{ id: "m1", name: "Local Mosquitto", config: { host: "127.0.0.1", port: 51883, username: "devkit", passwordSecret: "e2e/mqtt-password" } }]));
@@ -701,6 +715,178 @@ await snap("65-db-clickhouse-explain");
 press(dbTab("Console 1"));
 await sleep(200);
 
+/* ---------- Database: MongoDB ---------- */
+const mongoTree = () => $('[data-testid="mongo-tree"]', dbv);
+const mRow = (text) => $$(".dk-tree-row", mongoTree() ?? document.createElement("div")).find((r) => r.querySelector(".dk-tree-label")?.textContent === text);
+const mDocs = () => $$('[data-testid="mongo-doc"]', dbv);
+const mPage = () => $('[data-testid="mongo-page-label"]', dbv)?.textContent ?? "";
+const mEditor = (sel) => $(`${sel} .cm-content`).cmTile.root.view;
+const setEditor = (sel, text) => {
+  const v = mEditor(sel);
+  v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text } });
+};
+const mFind = async (filter, sort = "") => {
+  setInput($('input[aria-label="Filter"]', dbv), filter);
+  setInput($('input[aria-label="Sort"]', dbv), sort);
+  await sleep(100);
+  press($('[data-testid="mongo-find"]', dbv));
+  await sleep(500);
+};
+await connectDb("Orders (MongoDB)");
+await waitFor(() => mRow("orders"), "mongo orders collection", 30000);
+{
+  const meta = mRow("orders").querySelector(".dk-tree-meta").textContent;
+  await check(`db/mongo: explorer lists databases and collections with count and size estimates (orders: ${meta})`, !!mRow("shop") && !!mRow("admin") && !!mRow("customers") && meta.includes("120 docs") && /\d+(\.\d)? KB/.test(meta));
+  await check("db/mongo: no transaction switch for MongoDB", !$('[data-testid="db-tx-mode"]', dbv));
+}
+press(mRow("orders"));
+await waitFor(() => mRow("status_1") && mRow("_id_"), "mongo index rows");
+await check(`db/mongo: explorer shows the indexes of orders (${mRow("status_1").textContent})`, mRow("status_1").textContent.includes("status: 1"));
+await snap("67-db-mongo-explorer");
+dbl(mRow("orders"));
+await waitFor(() => mDocs().length === 20 && mPage() === "1–20 of 120", "mongo documents page 1", 20000);
+await check("db/mongo: collection opens with 20 documents of 120, BSON types in shell notation", mDocs()[0].textContent.includes("ObjectId('") && mDocs()[0].textContent.includes("Decimal128('") && mDocs()[0].textContent.includes("ISODate('") && mDocs()[0].textContent.includes("Long('"));
+await mFind("{ status: 'paid' }", "{ n: -1 }");
+await waitFor(() => mPage() === "1–20 of 30", "mongo filtered page");
+await check(`db/mongo: filter + sort (first paid order is n 117: ${mDocs()[0].textContent.slice(0, 60)})`, mDocs()[0].textContent.includes("n: 117,"));
+press($('[data-testid="mongo-page-next"]', dbv));
+await waitFor(() => mPage() === "21–30 of 30", "mongo page 2");
+await check("db/mongo: paging (page 2 holds 10 documents, starting at n 37)", mDocs().length === 10 && mDocs()[0].textContent.includes("n: 37,"));
+await snap("68-db-mongo-documents");
+press(radio($('[data-testid="mongo-display"]', dbv), "Table"));
+await waitFor(() => $('[data-testid="mongo-table"] .dk-grid-row', dbv), "mongo table view");
+{
+  const heads = $$('[data-testid="mongo-table"] .dk-grid-header .dk-grid-hcell, [data-testid="mongo-table"] [role="columnheader"]', dbv).map((h) => h.textContent.trim());
+  const cells = $$('[data-testid="mongo-table"] .dk-grid-cell', dbv).map((c) => c.textContent);
+  await check(`db/mongo: table view flattens top-level fields (${heads.slice(0, 6).join(", ")})`, ["_id", "n", "status", "total", "customer"].every((h) => heads.some((x) => x.startsWith(h))) && cells.some((c) => c.startsWith("ObjectId('")) && cells.some((c) => c.startsWith("{ name:")));
+}
+await snap("69-db-mongo-table");
+press(radio($('[data-testid="mongo-display"]', dbv), "List"));
+// Edit one document: change status, keep every other type.
+await mFind("{ n: 117 }");
+await waitFor(() => mDocs().length === 1, "mongo doc 117");
+press($('[data-testid="mongo-doc-edit"]', dbv));
+await waitFor(() => $('[data-testid="mongo-doc-editor"] .cm-content'), "mongo editor");
+{
+  const v = mEditor('[data-testid="mongo-doc-editor"]');
+  setEditor('[data-testid="mongo-doc-editor"]', v.state.doc.toString().replace('"status": "paid"', '"status": "refunded"'));
+}
+$('[data-testid="mongo-review"]').click();
+const mPreview = await waitFor(() => $('[data-testid="mongo-write-preview"] .cm-content')?.textContent, "mongo edit preview");
+await check(`db/mongo: edit is previewed as updateOne with $set and the old value pinned (${mPreview.slice(0, 90)})`, mPreview.includes("updateOne") && mPreview.includes('"$set":{"status":"refunded"}') && mPreview.includes('"status":"paid"'));
+await snap("70-db-mongo-edit-confirm");
+$('[data-testid="mongo-apply"]').click();
+await waitFor(() => !$('[data-testid="mongo-apply"]'), "mongo edit applied");
+{
+  const d = (await e2e.invoke("mongo_find", { id: "mongo", db: "shop", coll: "orders", query: { filter: '{"n":117}', projection: "", sort: "", skip: 0, limit: 1 } })).docs[0];
+  await check(`db/mongo: document changed (status ${d.status}) and other types kept (total ${JSON.stringify(d.total)}, views ${JSON.stringify(d.views)})`, d.status === "refunded" && d.total.$numberDecimal && d.views.$numberLong === "117000" && d.placedAt.$date);
+}
+// Insert, then delete the same document.
+press($('[data-testid="mongo-insert"]', dbv));
+await waitFor(() => $('[data-testid="mongo-doc-editor"] .cm-content'), "mongo insert editor");
+setEditor('[data-testid="mongo-doc-editor"]', "{ n: 999, status: 'e2e', placedAt: ISODate('2026-02-01T00:00:00Z'), views: NumberLong(5) }");
+$('[data-testid="mongo-review"]').click();
+await waitFor(() => $('[data-testid="mongo-write-preview"] .cm-content')?.textContent.includes("insertOne"), "mongo insert preview");
+$('[data-testid="mongo-apply"]').click();
+await waitFor(() => !$('[data-testid="mongo-apply"]'), "mongo insert applied");
+{
+  const d = (await e2e.invoke("mongo_find", { id: "mongo", db: "shop", coll: "orders", query: { filter: '{"n":999}', projection: "", sort: "", skip: 0, limit: 5 } })).docs;
+  await check(`db/mongo: insertOne from shell syntax (${JSON.stringify(d[0]?.views)}, ${JSON.stringify(d[0]?.placedAt)})`, d.length === 1 && d[0].views.$numberLong === "5" && d[0].placedAt.$date === "2026-02-01T00:00:00Z");
+}
+await mFind("{ n: 999 }");
+await waitFor(() => mDocs().length === 1, "mongo doc 999");
+press($('[data-testid="mongo-doc-delete"]', dbv));
+await waitFor(() => $('[data-testid="mongo-write-preview"] .cm-content')?.textContent.includes("deleteOne"), "mongo delete preview");
+$('[data-testid="mongo-apply"]').click();
+await waitFor(() => !$('[data-testid="mongo-apply"]'), "mongo delete applied");
+await check("db/mongo: deleteOne after confirm", (await e2e.invoke("mongo_count", { id: "mongo", db: "shop", coll: "orders", filter: '{"n":999}' })) === 0);
+// Explain a find: the status index wins.
+await mFind("{ status: 'shipped' }", "");
+press($('[data-testid="mongo-explain"]', dbv));
+await waitFor(() => $('[data-testid="mongo-explain-view"] [data-plan-node]', dbv), "mongo find plan");
+{
+  const nodes = $$("[data-plan-node]", dbv).map((r) => r.dataset.planNode);
+  const sum = $('[data-testid="mongo-explain-summary"]', dbv).textContent;
+  // The explained query is the current page: the page size (20) shows up as a LIMIT stage.
+  await check(`db/mongo: explain find shows the winning plan tree (${nodes.join(" > ")}; ${sum})`, nodes.join(">") === "LIMIT>FETCH>IXSCAN" && sum.includes("status_1") && sum.includes("Returned 20"));
+}
+await snap("71-db-mongo-explain");
+// Aggregation pipeline.
+press(radio($('[data-testid="mongo-view"]', dbv), "Aggregations"));
+await waitFor(() => $('[data-testid="mongo-pipeline"] .cm-content', dbv), "mongo pipeline editor");
+setEditor('[data-testid="mongo-pipeline"]', "[\n  { $group: { _id: '$status', orders: { $sum: 1 }, revenue: { $sum: '$total' } } },\n  { $sort: { _id: 1 } }\n]");
+press($('[data-testid="mongo-agg-run"]', dbv));
+await waitFor(() => $('[data-testid="mongo-agg-meta"]', dbv)?.textContent.includes("document"), "mongo aggregate result");
+{
+  const docs = $$('[data-testid="mongo-agg-results"] [data-testid="mongo-doc"]', dbv).map((d) => d.textContent);
+  await check(`db/mongo: aggregation groups by status (${docs.length} groups, first ${docs[0]?.slice(0, 50)})`, docs.length === 5 && docs[0].includes('_id: "cancelled"') && docs[0].includes("orders: 30") && docs.some((d) => d.includes('"refunded"')));
+}
+await snap("72-db-mongo-aggregation");
+press($('[data-testid="mongo-agg-explain"]', dbv));
+await waitFor(() => $('[data-testid="mongo-agg-results"] [data-plan-node]', dbv), "mongo aggregate plan");
+await check(`db/mongo: explain aggregate (${$$("[data-plan-node]", dbv).map((r) => r.dataset.planNode).join(" > ")})`, $$("[data-plan-node]", dbv).length >= 2);
+// Indexes: create, then drop.
+press(radio($('[data-testid="mongo-view"]', dbv), "Indexes"));
+await waitFor(() => $('[data-testid="mongo-indexes"] tr[data-index="status_1"]', dbv), "mongo index list");
+setInput($('input[aria-label="Index keys"]', dbv), "{ placedAt: -1, n: 1 }");
+setInput($('input[aria-label="Index options"]', dbv), "{ name: 'e2e_placed', sparse: true }");
+await sleep(100);
+press($('[data-testid="mongo-index-create"]', dbv));
+const ixConfirm = await waitFor(() => $('[data-testid="ask-confirm"]') && $(".dk-dialog")?.textContent, "create index confirm");
+await check(`db/mongo: create index is confirmed with its command (${ixConfirm.slice(0, 100)})`, ixConfirm.includes("createIndexes") && ixConfirm.includes("e2e_placed"));
+$('[data-testid="ask-confirm"]').click();
+await waitFor(() => $('[data-testid="mongo-indexes"] tr[data-index="e2e_placed"]', dbv), "new index row");
+await check("db/mongo: new index listed with its keys and options", $('tr[data-index="e2e_placed"]', dbv).textContent.includes("placedAt: -1, n: 1") && $('tr[data-index="e2e_placed"]', dbv).textContent.includes("sparse"));
+await snap("73-db-mongo-indexes");
+press($('tr[data-index="e2e_placed"] [data-testid="mongo-index-drop"]', dbv));
+await waitFor(() => $('[data-testid="ask-confirm"]'), "drop index confirm");
+$('[data-testid="ask-confirm"]').click();
+await waitFor(() => !$('tr[data-index="e2e_placed"]', dbv), "index dropped");
+await check("db/mongo: index dropped", !(await e2e.invoke("mongo_indexes", { id: "mongo", db: "shop", coll: "orders" })).some((i) => i.name === "e2e_placed"));
+// Console: the seeded command, then a count.
+press(dbTab("Console 1"));
+await waitFor(() => $('[data-testid="mongo-run"]', dbv), "mongo console");
+await sleep(200);
+press($('[data-testid="mongo-run"]', dbv));
+await waitFor(() => $('[data-testid="mongo-console-meta"]', dbv), "mongo console result");
+{
+  const docs = $$('[data-testid="mongo-console-results"] [data-testid="mongo-doc"]', dbv).map((d) => d.textContent);
+  await check(`db/mongo: console find().sort().limit(5) (${docs.length} docs, first ${docs[0]?.slice(0, 40)})`, docs.length === 5 && docs[0].includes("n: 113,"));
+}
+await snap("74-db-mongo-console");
+setConsoleSql("db.orders.countDocuments({ status: 'cancelled' })");
+press($('[data-testid="mongo-run"]', dbv));
+await waitFor(() => $('[data-testid="mongo-console-value"]', dbv)?.textContent === "30", "mongo console count");
+await check("db/mongo: console countDocuments returns 30", true);
+setConsoleSql('db.orders.distinct("status")');
+press($('[data-testid="mongo-run"]', dbv));
+await waitFor(() => $('[data-testid="mongo-console-value"]', dbv)?.textContent.includes("refunded"), "mongo console distinct");
+await check("db/mongo: console distinct lists the statuses", $('[data-testid="mongo-console-value"]', dbv).textContent.includes("shipped"));
+// Read-only: the backend refuses every write; the UI hides edit actions.
+{
+  const ro = { kind: "mongo", uri: "mongodb://devkit@127.0.0.1:57017/shop?authSource=admin", passwordSecret: "e2e/mongo-password", readOnly: true };
+  const info = await e2e.invoke("mongo_connect", { id: "mongo-ro", config: ro });
+  const read = (await e2e.invoke("mongo_count", { id: "mongo-ro", db: "shop", coll: "orders", filter: "" }));
+  const no = (p) => p.then(() => "ran", (e) => String(e));
+  const edit = await no(e2e.invoke("mongo_write", { id: "mongo-ro", db: "shop", coll: "orders", write: { op: "deleteOne", filter: '{"_id": 1}' }, dryRun: false }));
+  const cmd = await no(e2e.invoke("mongo_run_command", { id: "mongo-ro", db: "shop", command: '{"drop": "orders"}' }));
+  const out = await no(e2e.invoke("mongo_aggregate", { id: "mongo-ro", db: "shop", coll: "orders", pipeline: '[{"$out": "copy"}]' }));
+  const ix = await no(e2e.invoke("mongo_create_index", { id: "mongo-ro", db: "shop", coll: "orders", keys: '{"n": 1}', options: "", dryRun: false }));
+  await check(`db/mongo: read-only URI connection reads (${read} orders, default db ${info.defaultDb}) but refuses edit, drop, $out and index changes (${edit.slice(0, 40)})`, read === 120 && info.defaultDb === "shop" && [edit, cmd, out, ix].every((x) => x.includes("read-only")));
+  await e2e.invoke("mongo_disconnect", { id: "mongo-ro" });
+}
+press($('.dk-toolbar .dk-switch', dbv) ?? byText("label", "Read-only", dbv).querySelector(".dk-switch"));
+await waitFor(() => byText(".dk-badge", "connected", dbv) && $('.dk-toolbar .dk-switch[data-state="checked"], label.dk-toggle .dk-switch[data-state="checked"]', dbv), "mongo read-only on", 20000);
+await sleep(600);
+press(dbTab("orders"));
+press(await waitFor(() => radio($('[data-testid="mongo-view"]', dbv), "Documents"), "documents view"));
+press(await waitFor(() => $('[data-testid="mongo-find"]', dbv), "find button"));
+await waitFor(() => mDocs().length, "mongo docs read-only");
+await check("db/mongo: read-only connection hides edit and delete, disables Add document", !$('[data-testid="mongo-doc-edit"]', dbv) && !$('[data-testid="mongo-doc-delete"]', dbv) && $('[data-testid="mongo-insert"]', dbv).disabled && !!byText(".dk-badge", "read-only", dbv));
+await snap("75-db-mongo-read-only");
+press(dbTab("Console 1"));
+await sleep(200);
+
 /* ---------- Redis ---------- */
 go("redis");
 const rv = await waitFor(() => view("redis"), "redis view");
@@ -988,7 +1174,7 @@ await waitFor(() => resolvedUrl()?.textContent.includes("127.0.0.1:58080"), "res
 await check("api/env: switching back to local resolves the URL", !resolvedUrl().textContent.includes("missing"));
 
 /* ---------- cleanup ---------- */
-for (const n of ["e2e/pg-password", "e2e/mysql-password", "e2e/mssql-password", "e2e/clickhouse-password", "e2e/ssh-password", "e2e/redis-password", "e2e/api-key", "e2e/mqtt-password"]) await e2e.invoke("secret_delete", { name: n });
+for (const n of ["e2e/mongo-password", "e2e/pg-password", "e2e/mysql-password", "e2e/mssql-password", "e2e/clickhouse-password", "e2e/ssh-password", "e2e/redis-password", "e2e/api-key", "e2e/mqtt-password"]) await e2e.invoke("secret_delete", { name: n });
 await check("keychain: e2e secrets removed", !(await e2e.invoke("secret_exists", { name: "e2e/api-key" })));
 await e2e.log(`DONE fails=${fails}`);
 await e2e.exit(fails ? 1 : 0);

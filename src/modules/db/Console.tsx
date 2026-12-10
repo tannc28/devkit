@@ -3,7 +3,7 @@ import type { EditorView } from "@codemirror/view";
 import { Play, PlayCircle, Square, Table2, Download, History, Wand2, Gauge, Search } from "lucide-react";
 import { Badge, Button, Callout, DataGrid, Drawer, EmptyState, Input, Kbd, Split, Tabs, toast } from "../../ds";
 import { CodeEditor, type SqlOptions } from "../../ds/components/code";
-import { db, errorText, type DbKind, type ExplainOutput, type ResultSet } from "../../lib/ipc";
+import { db, errorText, type SqlKind, type ExplainOutput, type ResultSet } from "../../lib/ipc";
 import { ExplainView } from "./ExplainView";
 import { ExportDialog, type ExportSource } from "./ExportDialog";
 import { copyItems } from "./grid-menu";
@@ -60,7 +60,7 @@ export function Console({
   runAllRef,
 }: {
   connId: string;
-  kind: DbKind;
+  kind: SqlKind;
   connected: boolean;
   sql: string;
   onSql: (s: string) => void;

@@ -4,7 +4,7 @@
 set -euo pipefail
 NET=devkit-test-net
 if [[ "${1:-up}" == "down" ]]; then
-  docker rm -f devkit-test-pg devkit-test-mysql devkit-test-mssql devkit-test-clickhouse devkit-test-redis devkit-test-kafka devkit-test-ssh devkit-test-mqtt >/dev/null 2>&1 || true
+  docker rm -f devkit-test-pg devkit-test-mysql devkit-test-mssql devkit-test-clickhouse devkit-test-mongo devkit-test-redis devkit-test-kafka devkit-test-ssh devkit-test-mqtt >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   exit 0
 fi
@@ -17,6 +17,8 @@ run devkit-test-mysql -p 127.0.0.1:53306:3306 -e MYSQL_ROOT_PASSWORD=devkit -e M
 run devkit-test-mssql -p 127.0.0.1:51433:1433 -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e 'MSSQL_SA_PASSWORD=Devkit-Passw0rd' mcr.microsoft.com/mssql/server:2022-latest
 # ClickHouse HTTP interface (user default / devkit).
 run devkit-test-clickhouse -p 127.0.0.1:58123:8123 -e CLICKHOUSE_DB=shop -e CLICKHOUSE_USER=default -e CLICKHOUSE_PASSWORD=devkit --ulimit nofile=262144:262144 clickhouse/clickhouse-server:26.11
+# MongoDB 7 with auth (root user devkit/devkit). The server is SSPL; it is only used here for testing, the driver is Apache-2.0.
+run devkit-test-mongo -p 127.0.0.1:57017:27017 -e MONGO_INITDB_ROOT_USERNAME=devkit -e MONGO_INITDB_ROOT_PASSWORD=devkit mongo:7
 run devkit-test-redis -p 127.0.0.1:56379:6379 redis:7-alpine redis-server --requirepass devkit
 run devkit-test-kafka -p 127.0.0.1:59092:9092 \
   -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \

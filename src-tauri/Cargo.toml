@@ -24,7 +24,8 @@ tauri = { version = "2.13", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# preserve_order: MongoDB documents and sort specs depend on field order.
+serde_json = { version = "1", features = ["preserve_order"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
 futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
@@ -74,6 +75,8 @@ webkit2gtk = { version = ">=2, <4", optional = true }
 cairo-rs = { version = ">=0.18, <0.23", optional = true, features = ["png"] }
 tiberius = { version = "0.12.3", default-features = false, features = ["rustls", "tds73"] }
 tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
+# MongoDB: official driver, rustls on ring (no OpenSSL / aws-lc); dns-resolver is needed for mongodb+srv://.
+mongodb = { version = "3.10", default-features = false, features = ["compat-3-0-0", "rustls-tls", "dns-resolver"] }
 
 # Linux links the system OpenSSL (the .deb declares libssl3). macOS and Windows build OpenSSL into the app,
 # and librdkafka is built with CMake there (its configure script does not run on Windows).

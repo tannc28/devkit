@@ -1,8 +1,9 @@
 //! Database connections: PostgreSQL, MySQL/MariaDB, SQLite, SQL Server and ClickHouse behind one small
-//! interface, optionally reached through an SSH tunnel.
+//! interface, optionally reached through an SSH tunnel. MongoDB (documents, not rows) lives in `mongo`.
 pub mod clickhouse;
 pub mod dialect;
 pub mod explorer;
+pub mod mongo;
 pub mod mssql;
 pub mod mysql;
 pub mod pg;

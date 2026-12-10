@@ -88,6 +88,7 @@ pub fn run() {
         .manage(net::http::HttpState::default())
         .manage(net::realtime::RealtimeState::default())
         .manage(db::DbState::default())
+        .manage(db::mongo::MongoState::default())
         .manage(redis_mod::RedisState::default())
         .manage(kafka::KafkaState::default())
         .manage(mqtt::MqttState::default());
@@ -133,6 +134,20 @@ pub fn run() {
                 db::explorer::db_ddl,
                 db::explorer::db_explain,
                 db::explorer::db_table_page,
+                db::mongo::mongo_connect,
+                db::mongo::mongo_disconnect,
+                db::mongo::mongo_databases,
+                db::mongo::mongo_collections,
+                db::mongo::mongo_indexes,
+                db::mongo::mongo_find,
+                db::mongo::mongo_aggregate,
+                db::mongo::mongo_count,
+                db::mongo::mongo_distinct,
+                db::mongo::mongo_run_command,
+                db::mongo::mongo_explain,
+                db::mongo::mongo_write,
+                db::mongo::mongo_create_index,
+                db::mongo::mongo_drop_index,
                 redis_mod::redis_connect,
                 redis_mod::redis_disconnect,
                 redis_mod::redis_scan,

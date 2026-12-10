@@ -3,7 +3,7 @@ import { Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Download
 import { Badge, Button, Callout, DataGrid, Dialog, EmptyState, IconButton, Input, Select, Spinner, toast, type MenuItem } from "../../ds";
 import { flashStatus } from "../../lib/status";
 import { CodeEditor } from "../../ds/components/code";
-import { db, errorText, type DbKind, type DbValue, type ResultSet, type RowEdit } from "../../lib/ipc";
+import { db, errorText, type SqlKind, type DbValue, type ResultSet, type RowEdit } from "../../lib/ipc";
 import { ExportDialog, type ExportSource } from "./ExportDialog";
 import { copyItems } from "./grid-menu";
 
@@ -38,7 +38,7 @@ export function ReviewDialog({ review, onCancel, onApply }: { review: { statemen
  * DataGrip's table editor: server-side WHERE / ORDER BY, paging with a total count, and cell edits, inserts
  * and deletes that stay local until reviewed and applied in one transaction.
  */
-export function TableEditor({ connId, kind, readOnly, schema, table, pk }: { connId: string; kind: DbKind; readOnly: boolean; schema: string; table: string; pk: string[] }) {
+export function TableEditor({ connId, kind, readOnly, schema, table, pk }: { connId: string; kind: SqlKind; readOnly: boolean; schema: string; table: string; pk: string[] }) {
   const schemaArg = kind === "sqlite" ? null : schema;
   const qi = (s: string) =>
     kind === "mysql" ? `\`${s.replace(/`/g, "``")}\`` : kind === "clickhouse" ? `\`${s.replace(/\\/g, "\\\\").replace(/`/g, "\\`")}\`` : kind === "mssql" ? `[${s.replace(/]/g, "]]")}]` : `"${s.replace(/"/g, '""')}"`;

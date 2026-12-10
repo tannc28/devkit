@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Database, Plus, Play, Table2, Plug, Unplug, Pencil, Trash2, Server, ShieldCheck, FileCode2, Network, TerminalSquare, Copy, Check, Undo2 } from "lucide-react";
+import { Database, Plus, Play, Table2, Layers, Plug, Unplug, Pencil, Trash2, Server, ShieldCheck, FileCode2, Network, TerminalSquare, Copy, Check, Undo2 } from "lucide-react";
 import type { SQLNamespace } from "@codemirror/lang-sql";
 import { Badge, Button, confirmDialog, Toggle, ContextMenu, EmptyState, IconButton, Panel, PanelHeader, Segmented, Spinner, Split, StatusDot, Tabs, toast, Toolbar, useRegisterCommands } from "../../ds";
 import { CodeEditor, type SqlOptions } from "../../ds/components/code";
-import { db, errorText, secrets, type DbObject, type DbObjectKind, type DbSchema } from "../../lib/ipc";
+import { db, errorText, mongo, secrets, type DbObject, type DbObjectKind, type DbSchema, type SqlKind } from "../../lib/ipc";
 import { useSettings } from "../../lib/settings";
 import { loadWorkspaceConnections, mergeConnections } from "../../lib/connections";
 import { flashStatus, useModuleStatus } from "../../lib/status";
@@ -13,13 +13,17 @@ import { SchemaExplorer, type ObjectRef } from "./SchemaExplorer";
 import { TableEditor } from "./TableEditor";
 import { ErDiagram } from "./ErDiagram";
 import { BUILTIN_FUNCTIONS } from "./sql-text";
+import { MongoExplorer, type MongoView } from "./mongo/MongoExplorer";
+import { MongoCollection } from "./mongo/MongoCollection";
+import { MongoConsole } from "./mongo/MongoConsole";
 
 /** Tabs of one connection: query consoles, table editors, DDL viewers, ER diagrams. */
 type DbTab =
   | { type: "console"; id: string; name: string }
   | { type: "table"; id: string; schema: string; table: string; pk: string[] }
   | { type: "ddl"; id: string; title: string; text: string }
-  | { type: "er"; id: string; schema: string };
+  | { type: "er"; id: string; schema: string }
+  | { type: "mcoll"; id: string; db: string; coll: string; view: MongoView };
 
 interface ConsoleDoc {
   id: string;
@@ -66,11 +70,17 @@ export default function DbModule() {
   const [runs, setRuns] = useState<Record<string, ConsoleRun>>({});
   const [tx, setTx] = useState<Record<string, TxView>>({});
   const runAll = useRef<(() => void) | null>(null);
+  /** MongoDB connections: the database to start in, the database list for the console, per-tab status text. */
+  const [mongoInfo, setMongoInfo] = useState<Record<string, { defaultDb: string; dbs: string[] }>>({});
+  const [mongoStatus, setMongoStatus] = useState<Record<string, string[]>>({});
+  const [mongoRefresh, setMongoRefresh] = useState(0);
   const limit = useSettings((s) => s.queryRowLimit);
 
   const active = conns.find((c) => c.id === activeId) ?? null;
   const isConnected = !!(activeId && connected[activeId]);
   const kind = active?.config.kind ?? "postgres";
+  const isMongo = kind === "mongo";
+  const sqlKind: SqlKind = kind === "mongo" ? "postgres" : kind;
   const readOnly = !!active?.config.readOnly;
   const txState = activeId ? (tx[activeId] ?? { manual: false, inTx: false }) : { manual: false, inTx: false };
 
@@ -94,13 +104,15 @@ export default function DbModule() {
       ) : (
         "No connection"
       ),
-      right: [
+      right: isMongo
+        ? (currentTabId ? (mongoStatus[currentTabId] ?? []) : [])
+        : [
         ...(txState.inTx ? ["transaction open"] : []),
         ...(shown?.columns.length ? [`${shown.rowCount.toLocaleString()} rows`] : []),
         ...(shownRun?.results.length && shownRun.elapsed !== null ? [`${shownRun.elapsed.toFixed(1)} ms`] : []),
       ],
     }),
-    [active?.name, isConnected, shown, shownRun?.elapsed, txState.inTx],
+    [active?.name, isConnected, shown, shownRun?.elapsed, txState.inTx, isMongo, currentTabId, mongoStatus],
   );
 
   const saveConns = (list: SavedConn[]) => {
@@ -150,7 +162,7 @@ export default function DbModule() {
     const next = { ...c, config: { ...c.config, readOnly: on } };
     saveConns(conns.some((x) => x.id === c.id) ? conns.map((x) => (x.id === c.id ? next : x)) : [...conns, next]);
     if (connected[c.id]) {
-      await db.disconnect(c.id).catch(() => {});
+      await backendDisconnect(c).catch(() => {});
       setConnected(({ [c.id]: _gone, ...rest }) => rest);
       await connect(next);
     }
@@ -166,9 +178,21 @@ export default function DbModule() {
     }
   };
 
+  const backendDisconnect = (c: SavedConn) => (c.config.kind === "mongo" ? mongo.disconnect(c.id) : db.disconnect(c.id));
+
   const connect = async (c: SavedConn, database?: string) => {
     setConnecting(c.id);
     try {
+      if (c.config.kind === "mongo") {
+        const info = await mongo.connect(c.id, c.config);
+        setConnected((m) => ({ ...m, [c.id]: { version: info.serverVersion, via: info.viaSsh } }));
+        setActiveId(c.id);
+        const dbs = await mongo.databases(c.id).then((l) => l.map((d) => d.name)).catch(() => [] as string[]);
+        setMongoInfo((m) => ({ ...m, [c.id]: { defaultDb: info.defaultDb, dbs } }));
+        setMongoRefresh((n) => n + 1);
+        flashStatus(`Connected to ${c.name}`);
+        return;
+      }
       const dbName = database ?? dbOverride[c.id];
       const config = dbName ? { ...c.config, database: dbName } : c.config;
       const info = await db.connect(c.id, config);
@@ -188,7 +212,8 @@ export default function DbModule() {
   };
 
   const disconnect = async (id: string) => {
-    await db.disconnect(id);
+    const c = conns.find((x) => x.id === id);
+    await (c ? backendDisconnect(c) : db.disconnect(id));
     setConnected(({ [id]: _gone, ...rest }) => rest);
     setTx(({ [id]: _gone, ...rest }) => rest);
   };
@@ -265,8 +290,8 @@ export default function DbModule() {
       .flat()
       .filter((o) => o.kind === "function" || o.kind === "procedure")
       .map((o) => o.name.replace(/\(.*$/, ""));
-    return { dialect: kind, schema: ns as unknown as SQLNamespace, defaultSchema: sch.defaultSchema ?? undefined, functions: [...BUILTIN_FUNCTIONS[kind], ...routines] };
-  }, [sch, kind, connObjects]);
+    return { dialect: sqlKind, schema: ns as unknown as SQLNamespace, defaultSchema: sch.defaultSchema ?? undefined, functions: [...BUILTIN_FUNCTIONS[sqlKind], ...routines] };
+  }, [sch, sqlKind, connObjects]);
 
   const left = (
     <Panel>
@@ -311,11 +336,19 @@ export default function DbModule() {
         ) : (
           <EmptyState icon={<Server size={20} />} title="No connections" action={<Button size="sm" onClick={() => setEditConn(newConn())}>Add connection</Button>} />
         )}
-        {isConnected && sch && activeId ? (
+        {isConnected && isMongo && activeId && mongoInfo[activeId] ? (
+          <MongoExplorer
+            key={activeId}
+            connId={activeId}
+            defaultDb={mongoInfo[activeId].defaultDb}
+            refreshKey={mongoRefresh}
+            onOpen={(dbName, coll, view) => openTab(activeId, { type: "mcoll", id: `${activeId}:m:${dbName}.${coll}`, db: dbName, coll, view })}
+          />
+        ) : isConnected && sch && activeId ? (
           <SchemaExplorer
             key={activeId}
             connId={activeId}
-            kind={kind}
+            kind={sqlKind}
             schema={sch}
             objects={connObjects ?? {}}
             loadObjects={(s) => loadObjects(activeId, s)}
@@ -346,11 +379,25 @@ export default function DbModule() {
     switch (t.type) {
       case "console": {
         const doc = docs.find((d) => d.id === t.id)!;
+        if (isMongo)
+          return (
+            <MongoConsole
+              key={t.id}
+              tabId={t.id}
+              connId={activeId}
+              connected={isConnected}
+              databases={mongoInfo[activeId]?.dbs ?? []}
+              defaultDb={mongoInfo[activeId]?.defaultDb ?? active?.config.database ?? "test"}
+              text={doc.sql}
+              onText={(v) => updateConsoles(activeId, (list) => list.map((d) => (d.id === t.id ? { ...d, sql: v } : d)))}
+              onStatus={(parts) => setMongoStatus((m) => ({ ...m, [t.id]: parts }))}
+            />
+          );
         return (
           <Console
             key={t.id}
             connId={activeId}
-            kind={kind}
+            kind={sqlKind}
             connected={isConnected}
             sql={doc.sql}
             onSql={(v) => updateConsoles(activeId, (list) => list.map((d) => (d.id === t.id ? { ...d, sql: v } : d)))}
@@ -366,7 +413,7 @@ export default function DbModule() {
         );
       }
       case "table":
-        return isConnected ? <TableEditor key={t.id} connId={activeId} kind={kind} readOnly={readOnly} schema={t.schema} table={t.table} pk={t.pk} /> : <EmptyState size="sm" title="Connect to open the table" />;
+        return isConnected ? <TableEditor key={t.id} connId={activeId} kind={sqlKind} readOnly={readOnly} schema={t.schema} table={t.table} pk={t.pk} /> : <EmptyState size="sm" title="Connect to open the table" />;
       case "ddl":
         return (
           <div className="col fill" style={{ gap: 0, background: "var(--bg-surface)" }} data-testid="db-ddl">
@@ -396,11 +443,17 @@ export default function DbModule() {
         );
       case "er":
         return sch ? <ErDiagram connId={activeId} schema={t.schema} snapshot={sch} /> : null;
+      case "mcoll":
+        return isConnected ? (
+          <MongoCollection key={t.id} tabId={t.id} connId={activeId} db={t.db} coll={t.coll} readOnly={readOnly} initialView={t.view} onStatus={(parts) => setMongoStatus((m) => ({ ...m, [t.id]: parts }))} />
+        ) : (
+          <EmptyState size="sm" title="Connect to open the collection" />
+        );
     }
   };
 
-  const tabLabel = (t: DbTab) => (t.type === "console" ? t.name : t.type === "table" ? t.table : t.type === "ddl" ? `DDL ${t.title}` : `ER ${t.schema}`);
-  const tabIcon = (t: DbTab) => (t.type === "console" ? <TerminalSquare size={12} /> : t.type === "table" ? <Table2 size={12} /> : t.type === "ddl" ? <FileCode2 size={12} /> : <Network size={12} />);
+  const tabLabel = (t: DbTab) => (t.type === "console" ? t.name : t.type === "table" ? t.table : t.type === "ddl" ? `DDL ${t.title}` : t.type === "mcoll" ? t.coll : `ER ${t.schema}`);
+  const tabIcon = (t: DbTab) => (t.type === "console" ? <TerminalSquare size={12} /> : t.type === "table" ? <Table2 size={12} /> : t.type === "ddl" ? <FileCode2 size={12} /> : t.type === "mcoll" ? <Layers size={12} /> : <Network size={12} />);
 
   const rightPane = (
     <div className="col fill" style={{ gap: 0, background: "var(--bg-surface)" }}>
@@ -415,7 +468,7 @@ export default function DbModule() {
                 <span data-testid="db-no-tx">no transactions</span>
               </Badge>
             )}
-            {isConnected && kind !== "clickhouse" && (
+            {isConnected && kind !== "clickhouse" && !isMongo && (
               <span data-testid="db-tx-mode" title="Auto-commit: every statement commits. Manual: changes stay in one transaction until Commit or Roll back.">
                 <Segmented
                   size="sm"

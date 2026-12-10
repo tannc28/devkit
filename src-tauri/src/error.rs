@@ -18,6 +18,8 @@ pub enum AppError {
     Mysql(#[from] mysql_async::Error),
     #[error("SQLite: {0}")]
     Sqlite(#[from] rusqlite::Error),
+    #[error("MongoDB: {0}")]
+    Mongo(#[from] mongodb::error::Error),
     #[error("Redis: {0}")]
     Redis(#[from] redis::RedisError),
     #[error("Kafka: {0}")]

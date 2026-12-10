@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Database, Table2, Eye as ViewIcon, Columns3, KeyRound, RefreshCw, Search, Layers, FunctionSquare, Hash, ListTree, Link2, Zap, Folder, Copy, FileCode2, Network } from "lucide-react";
 import { ContextMenu, IconButton, Input, PanelHeader, Select, Spinner, Tree, toast, type MenuItem, type TreeNode } from "../../ds";
-import { db, errorText, type DbKind, type DbObject, type DbObjectKind, type DbSchema, type TableDetails } from "../../lib/ipc";
+import { db, errorText, type SqlKind, type DbObject, type DbObjectKind, type DbSchema, type TableDetails } from "../../lib/ipc";
 
 export interface ObjectRef {
   schema: string;
@@ -38,7 +38,7 @@ export function SchemaExplorer({
   onOpenEr,
 }: {
   connId: string;
-  kind: DbKind;
+  kind: SqlKind;
   schema: DbSchema;
   objects: Record<string, DbObject[] | undefined>;
   loadObjects: (schema: string, force?: boolean) => Promise<void>;

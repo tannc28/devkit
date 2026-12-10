@@ -1958,3 +1958,85 @@
   max-height: 72px;
   overflow: hidden;
 }
+
+/* ================= MongoDB: document list, query bar, plan summary ================= */
+.dk-mdocs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+}
+.dk-mdoc {
+  position: relative;
+  padding: var(--space-4) var(--space-5) var(--space-4) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-sunken);
+}
+.dk-mdoc:hover {
+  border-color: var(--border-default);
+}
+.dk-mdoc > .dk-json {
+  padding: 0;
+}
+.dk-mdoc-actions {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity 90ms;
+}
+.dk-mdoc:hover .dk-mdoc-actions,
+.dk-mdoc:focus-within .dk-mdoc-actions {
+  opacity: 1;
+}
+.dk-bson-oid {
+  color: var(--syntax-function);
+}
+.dk-bson-date {
+  color: var(--syntax-keyword);
+}
+.dk-bson-other {
+  color: var(--syntax-number);
+}
+.dk-mquery {
+  flex: none;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+.dk-mquery-label {
+  width: 44px;
+  flex: none;
+}
+.dk-mplan-summary {
+  flex: none;
+  gap: var(--space-6);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  flex-wrap: wrap;
+}
+.dk-mplan-ok {
+  color: var(--success);
+  font-weight: 500;
+}
+.dk-mplan-warn {
+  color: var(--warning);
+  font-weight: 500;
+}
+.dk-mhelp {
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+.dk-mhelp td {
+  padding: 3px 10px 3px 0;
+  vertical-align: top;
+}
+.dk-mhelp td.mono {
+  white-space: nowrap;
+}

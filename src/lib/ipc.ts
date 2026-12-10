@@ -124,7 +124,9 @@ export const realtime = {
 };
 
 /* ---------------- Database ---------------- */
-export type DbKind = "postgres" | "mysql" | "sqlite" | "mssql" | "clickhouse";
+export type DbKind = "postgres" | "mysql" | "sqlite" | "mssql" | "clickhouse" | "mongo";
+/** The engines that speak SQL (everything but MongoDB). */
+export type SqlKind = Exclude<DbKind, "mongo">;
 export interface SshConfigWire {
   host: string;
   port?: number;
@@ -148,6 +150,12 @@ export interface DbConfigWire {
   ssh?: SshConfigWire | null;
   /** Read-only session: for shared environments. */
   readOnly?: boolean;
+  /** MongoDB: mongodb:// or mongodb+srv:// connection string (replaces host/port/database when set). */
+  uri?: string;
+  /** MongoDB: database that holds the user (default admin). */
+  authSource?: string;
+  /** MongoDB: PEM file of the CA that signed the server certificate. */
+  caFile?: string;
 }
 export type DbValue = string | number | boolean | null;
 export interface ResultSet {
@@ -229,6 +237,55 @@ export const db = {
   query: (id: string, sql: string, limit?: number) => invoke<{ results: ResultSet[]; elapsedMs: number; inTx: boolean }>("db_query", { id, sql, limit }),
   cancel: (id: string) => invoke<void>("db_cancel", { id }),
   applyEdits: (id: string, edits: RowEdit[], dryRun: boolean) => invoke<{ statements: string[]; applied: boolean }>("db_apply_edits", { id, edits, dryRun }),
+};
+
+/* ---------------- MongoDB ---------------- */
+/** A document as MongoDB Extended JSON (relaxed; Int64 and whole doubles keep their $numberLong / $numberDouble wrapper). */
+export type EJson = null | boolean | number | string | EJson[] | { [k: string]: EJson };
+export interface MongoCollectionInfo {
+  name: string;
+  kind: "collection" | "view" | "timeseries" | string;
+  count: number | null;
+  size: number | null;
+  storageSize: number | null;
+  avgObjSize: number | null;
+  indexCount: number | null;
+  totalIndexSize: number | null;
+}
+export interface MongoIndexInfo {
+  name: string;
+  keys: Record<string, EJson>;
+  options: Record<string, EJson>;
+  size: number | null;
+  ops: number | null;
+}
+export interface MongoFindQuery {
+  filter: string;
+  projection: string;
+  sort: string;
+  skip: number;
+  limit: number;
+}
+export interface MongoWriteOp {
+  op: "insertOne" | "replaceOne" | "updateOne" | "deleteOne";
+  filter?: string;
+  doc?: string;
+}
+export const mongo = {
+  connect: (id: string, config: DbConfigWire) => invoke<{ serverVersion: string; viaSsh: string | null; defaultDb: string }>("mongo_connect", { id, config }),
+  disconnect: (id: string) => invoke<void>("mongo_disconnect", { id }),
+  databases: (id: string) => invoke<{ name: string; sizeOnDisk: number | null }[]>("mongo_databases", { id }),
+  collections: (id: string, db: string) => invoke<MongoCollectionInfo[]>("mongo_collections", { id, db }),
+  indexes: (id: string, db: string, coll: string) => invoke<MongoIndexInfo[]>("mongo_indexes", { id, db, coll }),
+  find: (id: string, db: string, coll: string, query: MongoFindQuery) => invoke<{ docs: EJson[]; total: number | null; elapsedMs: number }>("mongo_find", { id, db, coll, query }),
+  aggregate: (id: string, db: string, coll: string, pipeline: string) => invoke<{ docs: EJson[]; truncated: boolean; elapsedMs: number }>("mongo_aggregate", { id, db, coll, pipeline }),
+  count: (id: string, db: string, coll: string, filter: string) => invoke<number>("mongo_count", { id, db, coll, filter }),
+  distinct: (id: string, db: string, coll: string, field: string, filter: string) => invoke<EJson[]>("mongo_distinct", { id, db, coll, field, filter }),
+  runCommand: (id: string, db: string, command: string) => invoke<EJson>("mongo_run_command", { id, db, command }),
+  explain: (id: string, db: string, coll: string, req: { kind: "find" | "aggregate"; find?: Partial<MongoFindQuery>; pipeline?: string }) => invoke<EJson>("mongo_explain", { id, db, coll, req }),
+  write: (id: string, db: string, coll: string, write: MongoWriteOp, dryRun: boolean) => invoke<{ preview: string; applied: boolean; insertedId: EJson | null }>("mongo_write", { id, db, coll, write, dryRun }),
+  createIndex: (id: string, db: string, coll: string, keys: string, options: string, dryRun: boolean) => invoke<{ preview: string; name: string; applied: boolean }>("mongo_create_index", { id, db, coll, keys, options, dryRun }),
+  dropIndex: (id: string, db: string, coll: string, name: string, dryRun: boolean) => invoke<{ preview: string; name: string; applied: boolean }>("mongo_drop_index", { id, db, coll, name, dryRun }),
 };
 
 /* ---------------- Redis ---------------- */

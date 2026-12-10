@@ -34,6 +34,13 @@ Backend (Rust crates)
   tokio-postgres-rustls ....................... MIT
   mysql_async ................................. MIT OR Apache-2.0
   rusqlite (bundles SQLite, public domain) .... MIT
+  mongodb (official MongoDB driver) ........... Apache-2.0
+    with bson, bitvec, funty, radium, tap, wyz, take_mut, rustc_version_runtime,
+    macro_magic ............................... MIT
+    hickory-resolver / -proto / -net (DNS for mongodb+srv://), moka, typed-builder,
+    derive-where, serde_bytes, pbkdf2, rand 0.9, ahash, const-random, crossbeam-epoch,
+    zerocopy, resolv-conf, ipconfig, system-configuration, windows-registry ... MIT OR Apache-2.0
+    tiny-keccak .............................. CC0-1.0
   tiberius (SQL Server / TDS client) .......... MIT OR Apache-2.0
     with tokio-rustls 0.24, rustls 0.21, rustls-pemfile, rustls-native-certs 0.6,
     sct ....................................... Apache-2.0 OR ISC OR MIT

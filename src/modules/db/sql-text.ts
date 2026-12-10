@@ -1,5 +1,5 @@
 import { formatDialect, postgresql, mysql, sqlite, transactsql, clickhouse } from "sql-formatter";
-import type { DbKind } from "../../lib/ipc";
+import type { SqlKind } from "../../lib/ipc";
 
 export interface StatementRange {
   /** Offset of the first non-blank character. */
@@ -93,13 +93,13 @@ export function statementAt(sql: string, pos: number): StatementRange | null {
 }
 
 /** Reformats SQL with sql-formatter in the connection's dialect; keywords upper-case. */
-export function formatSql(sql: string, kind: DbKind): string {
+export function formatSql(sql: string, kind: SqlKind): string {
   const dialect = { postgres: postgresql, mysql, sqlite, mssql: transactsql, clickhouse }[kind];
   return formatDialect(sql, { dialect, keywordCase: "upper", tabWidth: 2 });
 }
 
 /** Built-in functions offered by autocomplete next to the schema's own routines. */
-export const BUILTIN_FUNCTIONS: Record<DbKind, string[]> = {
+export const BUILTIN_FUNCTIONS: Record<SqlKind, string[]> = {
   postgres: ["count", "sum", "avg", "min", "max", "coalesce", "nullif", "greatest", "least", "now", "current_date", "date_trunc", "extract", "to_char", "to_date", "age", "lower", "upper", "length", "substring", "trim", "replace", "concat", "concat_ws", "string_agg", "array_agg", "json_agg", "jsonb_build_object", "row_number", "rank", "dense_rank", "lag", "lead", "round", "abs", "random", "generate_series", "unnest"],
   mysql: ["count", "sum", "avg", "min", "max", "coalesce", "ifnull", "nullif", "if", "now", "curdate", "date_format", "datediff", "date_add", "lower", "upper", "length", "char_length", "substring", "trim", "replace", "concat", "concat_ws", "group_concat", "json_object", "json_extract", "row_number", "rank", "lag", "lead", "round", "abs", "rand"],
   mssql: ["count", "count_big", "sum", "avg", "min", "max", "coalesce", "isnull", "nullif", "iif", "choose", "getdate", "sysdatetime", "sysutcdatetime", "dateadd", "datediff", "datepart", "datename", "eomonth", "format", "convert", "cast", "try_convert", "try_cast", "lower", "upper", "len", "datalength", "substring", "trim", "ltrim", "rtrim", "replace", "concat", "concat_ws", "string_agg", "string_split", "charindex", "patindex", "json_value", "json_query", "openjson", "row_number", "rank", "dense_rank", "ntile", "lag", "lead", "round", "abs", "newid", "object_id", "object_name", "schema_name", "db_name"],
