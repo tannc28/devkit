@@ -576,7 +576,8 @@ export function ImportDialog({ open, onOpenChange }: { open: boolean; onOpenChan
   const doImport = async () => {
     if (!preview || !root) return;
     if (preview.requests.length === 1 && preview.name === "cURL import") {
-      openReq(preview.requests[0].request);
+      // A new, unsaved request: open it as a kept tab, or the next sidebar click would replace and lose it.
+      openReq(preview.requests[0].request, true);
       onOpenChange(false);
       return;
     }

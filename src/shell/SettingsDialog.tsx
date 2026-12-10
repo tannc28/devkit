@@ -59,6 +59,9 @@ export function SettingsDialog({ open, onOpenChange }: { open: boolean; onOpenCh
             <Field label={`Request timeout — ${s.requestTimeoutMs / 1000}s`}>
               <Slider value={s.requestTimeoutMs / 1000} min={1} max={120} onChange={(v) => s.set({ requestTimeoutMs: v * 1000 })} ariaLabel="Request timeout in seconds" />
             </Field>
+            <Field label={`Open request tabs — ${s.maxApiTabs}`} hint="More than this, and the least recently used saved tab closes. Tabs with unsaved edits never close on their own.">
+              <Slider value={s.maxApiTabs} min={3} max={20} onChange={(v) => s.set({ maxApiTabs: v })} ariaLabel="Maximum open request tabs" />
+            </Field>
           </div>
           <div style={{ width: 180 }}>
             <Field label="Query row limit">

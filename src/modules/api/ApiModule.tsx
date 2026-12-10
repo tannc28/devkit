@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Send, Plus, Save, Import, FolderTree, History, Globe2, Copy, Folder, FileText, Trash2, Plug, Unplug, Square, RefreshCw } from "lucide-react";
+import { Send, Plus, Save, Import, FolderTree, History, Globe2, Copy, Folder, FileText, Trash2, Plug, Unplug, Square, RefreshCw, Pin } from "lucide-react";
 import { Badge, Button, Chips, ContextMenu, EmptyState, IconButton, Input, MethodBadge, Select, Spinner, Split, Tabs, Toolbar, Tree, Panel, toast, useRegisterCommands, Kbd, Callout, confirmDialog, type TreeNode } from "../../ds";
 import { CodeEditor } from "../../ds/components/code";
 import { errorText, http, realtime } from "../../lib/ipc";
@@ -7,6 +7,7 @@ import { useSettings } from "../../lib/settings";
 import { extract, METHODS, paramsFromUrl, urlWithParams, type ApiRequest, type RequestKind } from "./model";
 import { render } from "./template";
 import { resolveRequest } from "./resolve";
+import { tabsToClose } from "./tabs";
 import { toCurl, parseCurl } from "./curl";
 import { useApi, type TabState } from "./store";
 import { EnvDrawer, fmtBytes, fmtMs, ImportDialog, RealtimeLog, RequestEditor, ResponseView, SaveDialog, statusTone } from "./ApiPanels";
@@ -217,12 +218,13 @@ export default function ApiModule() {
                       expanded={expanded}
                       onExpandedChange={setExpanded}
                       onSelect={(n) => n.data && s.open(n.data as ApiRequest)}
+                      onActivate={(n) => n.data && s.open(n.data as ApiRequest, true)}
                       ariaLabel="Collections"
                       renderContextMenu={(n, row) =>
                         n.data ? (
                           <ContextMenu
                             items={[
-                              { label: "Open", icon: <FileText size={13} />, onSelect: () => s.open(n.data as ApiRequest) },
+                              { label: "Open in a new tab", icon: <FileText size={13} />, onSelect: () => s.open(n.data as ApiRequest, true) },
                               { label: "Duplicate", icon: <Copy size={13} />, onSelect: () => s.newTab({ ...(n.data as ApiRequest), name: (n.data as ApiRequest).name + " copy", file: undefined }) },
                               { separator: true, label: "" },
                               { label: "Delete file", danger: true, icon: <Trash2 size={13} />, onSelect: async () => (await confirmDialog({ title: `Delete ${n.id}?`, danger: true, confirmLabel: "Delete" })) && s.deleteFile(n.id) },
@@ -248,7 +250,7 @@ export default function ApiModule() {
                 content: s.history.length ? (
                   <div className="col" style={{ padding: 6, gap: 2 }}>
                     {s.history.map((h, i) => (
-                      <button key={i} className="dk-tree-row" style={{ border: 0, background: "transparent", textAlign: "left", width: "100%" }} onClick={() => s.newTab({ ...h.request, file: undefined })}>
+                      <button key={i} className="dk-tree-row" style={{ border: 0, background: "transparent", textAlign: "left", width: "100%" }} onClick={() => s.open({ ...h.request, file: undefined })} onDoubleClick={() => { const cur = useApi.getState().tabs.find((t) => t.request.id === useApi.getState().activeTab); if (cur?.preview) s.pin(cur.request.id); }}>
                         <MethodBadge method={h.method} />
                         <span className="dk-tree-label mono small">{h.url.replace(/^https?:\/\//, "")}</span>
                         <span className="dk-tree-meta">{h.status ? <Badge tone={statusTone(h.status)}>{h.status}</Badge> : <Badge tone="danger">ERR</Badge>}</span>
@@ -381,16 +383,26 @@ export default function ApiModule() {
         <div className="grow" style={{ minWidth: 0 }}>
           <Tabs
             value={tab?.request.id ?? ""}
-            onChange={(v) => useApi.setState({ activeTab: v })}
+            onChange={(v) => s.activate(v)}
             onClose={(v) => s.closeTab(v)}
             tabs={s.tabs.map((t) => ({
               value: t.request.id,
               label: (
-                <span className="row" style={{ gap: 6 }}>
-                  {t.request.kind === "http" ? <MethodBadge method={t.request.method} /> : <Badge>{t.request.kind === "graphql" ? "GQL" : t.request.kind.toUpperCase()}</Badge>}
-                  <span style={{ maxWidth: 160, overflow: "hidden", textOverflow: "ellipsis" }}>{t.request.name}</span>
-                  {t.dirty && <span style={{ width: 6, height: 6, borderRadius: 3, background: "var(--warning)" }} aria-label="unsaved" />}
-                </span>
+                <ContextMenu
+                  items={[
+                    ...(t.preview ? [{ label: "Keep open", icon: <Pin size={13} />, onSelect: () => s.pin(t.request.id) }] : []),
+                    { label: "Close", shortcut: "Mod+W", onSelect: () => s.closeTab(t.request.id) },
+                    { label: "Close others", onSelect: () => s.closeTabs(tabsToClose(s.tabs, t.request.id, "others").map((x) => x.request.id)) },
+                    { label: "Close to the right", onSelect: () => s.closeTabs(tabsToClose(s.tabs, t.request.id, "right").map((x) => x.request.id)) },
+                    { label: "Close saved", onSelect: () => s.closeTabs(tabsToClose(s.tabs, t.request.id, "saved").map((x) => x.request.id)) },
+                  ]}
+                >
+                  <span className="row" style={{ gap: 6 }} data-preview={t.preview || undefined} title={t.preview ? "Preview: the next request you click replaces it. Edit it or double-click to keep it open." : undefined} onDoubleClick={() => t.preview && s.pin(t.request.id)}>
+                    {t.request.kind === "http" ? <MethodBadge method={t.request.method} /> : <Badge>{t.request.kind === "graphql" ? "GQL" : t.request.kind.toUpperCase()}</Badge>}
+                    <span style={{ maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", fontStyle: t.preview ? "italic" : undefined }}>{t.request.name}</span>
+                    {t.dirty && <span style={{ width: 6, height: 6, borderRadius: 3, background: "var(--warning)" }} aria-label="unsaved" />}
+                  </span>
+                </ContextMenu>
               ),
               closable: true,
             }))}

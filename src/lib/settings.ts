@@ -9,6 +9,8 @@ interface Settings {
   density: "comfortable" | "compact";
   workspaceRoot: string | null;
   requestTimeoutMs: number;
+  /** API client: permanent request tabs kept open before the least recently used saved one is closed. */
+  maxApiTabs: number;
   queryRowLimit: number;
   setTheme: (t: ThemePref) => void;
   set: (patch: Partial<Omit<Settings, "set" | "setTheme">>) => void;
@@ -37,6 +39,7 @@ export const useSettings = create<Settings>()(
       density: "comfortable",
       workspaceRoot: null,
       requestTimeoutMs: 30000,
+      maxApiTabs: 8,
       queryRowLimit: 1000,
       setTheme: (theme) => set({ theme }),
       set: (patch) => set(patch),
