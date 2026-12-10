@@ -3,12 +3,13 @@ import { files } from "./ipc";
 import { useSettings } from "./settings";
 
 /**
- * Optional `connections.yaml` in the workspace folder: database, Redis and Kafka connections kept as a file
+ * Optional `connections.yaml` in the workspace folder: database, Redis, Kafka and MQTT connections kept as a file
  * (shareable, git-friendly). Secrets are referenced by keychain name only, exactly like the in-app dialogs.
  *
  *   db:    [{ id, name, config: { kind, host, port, user, passwordSecret, database, ssh: {...} } }]
  *   redis: [{ id, name, config: { host, port, db, passwordSecret, ssh: {...} } }]
  *   kafka: [{ id, name, config: { bootstrap } }]
+ *   mqtt:  [{ id, name, config: { host, port, username, passwordSecret, tls, caFile, verifyCert, serverName, readOnly, ssh: {...} } }]
  */
 export interface FileConnection<C> {
   id: string;
@@ -17,11 +18,19 @@ export interface FileConnection<C> {
   fromFile?: boolean;
 }
 
-export async function loadWorkspaceConnections<C>(kind: "db" | "redis" | "kafka"): Promise<FileConnection<C>[]> {
+export type ConnectionKind = "db" | "redis" | "kafka" | "mqtt";
+
+/** The entries of one kind in a `connections.yaml` text; entries without an id or config are skipped. */
+export function parseConnections<C>(text: string, kind: ConnectionKind): FileConnection<C>[] {
+  const doc = (YAML.parse(text) ?? {}) as Record<string, unknown>;
+  const list = Array.isArray(doc[kind]) ? (doc[kind] as FileConnection<C>[]) : [];
+  return list.filter((c) => c && c.id && c.config).map((c) => ({ ...c, id: String(c.id), name: c.name ?? String(c.id), fromFile: true }));
+}
+
+export async function loadWorkspaceConnections<C>(kind: ConnectionKind): Promise<FileConnection<C>[]> {
   try {
     const root = useSettings.getState().workspaceRoot ?? (await files.defaultRoot());
-    const doc = (YAML.parse(await files.read(root, "connections.yaml")) ?? {}) as Record<string, FileConnection<C>[]>;
-    return (doc[kind] ?? []).filter((c) => c && c.id && c.config).map((c) => ({ ...c, name: c.name ?? c.id, fromFile: true }));
+    return parseConnections<C>(await files.read(root, "connections.yaml"), kind);
   } catch {
     return []; // no file, or not readable: the in-app list is enough
   }

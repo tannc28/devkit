@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, Channel } from "@tauri-apps/api/core";
 import { inTauri } from "../lib/ipc";
 
 /**
@@ -19,6 +19,8 @@ export async function runE2eIfRequested() {
     snap: (path: string) => invoke("e2e_snapshot", { path }),
     exit: (code: number) => invoke("e2e_exit", { code }),
     invoke,
+    /** For commands that stream (mqtt_connect, kafka_tail, ws_connect). */
+    Channel,
   };
   try {
     // eslint-disable-next-line no-new-func

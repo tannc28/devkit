@@ -54,6 +54,7 @@ if (!sessionStorage.getItem("e2e-seeded")) {
   await e2e.invoke("secret_set", { name: "e2e/ssh-password", value: "devkit" });
   await e2e.invoke("secret_set", { name: "e2e/redis-password", value: "devkit" });
   await e2e.invoke("secret_set", { name: "e2e/api-key", value: "k-12345-from-keychain" });
+  await e2e.invoke("secret_set", { name: "e2e/mqtt-password", value: "devkit" });
   await e2e.invoke("ws_write", { root, path: "environments/local.yaml", content: "name: local\nvariables:\n  - baseUrl: http://127.0.0.1:58080\n  - user: ada\nsecrets:\n  apiKey: e2e/api-key\n" });
   await e2e.invoke("ws_write", { root, path: "environments/staging.yaml", content: "name: staging\nvariables:\n  - baseUrl: https://staging.example.invalid\n" });
   const R = (o) => ({ id: crypto.randomUUID(), kind: "http", method: "GET", params: [], headers: [], auth: { type: "none" }, body: { type: "none", text: "", form: [] }, graphql: { query: "", variables: "{}" }, pre: [], post: [], ...o });
@@ -89,6 +90,27 @@ SELECT * FROM notes;`;
   localStorage.setItem("devkit.db.sql", JSON.stringify({ pg: seedPg, my: seedMy, lite: seedLite, pgssh: "SELECT inet_server_addr() AS server_ip, current_user, version();" }));
   localStorage.setItem("devkit.redis.connections", JSON.stringify([{ id: "r1", name: "Local Redis", config: { host: "127.0.0.1", port: 56379, db: 0, passwordSecret: "e2e/redis-password" } }]));
   localStorage.setItem("devkit.kafka.connections", JSON.stringify([{ id: "k1", name: "Local Kafka", config: { bootstrap: "127.0.0.1:59092" } }]));
+  localStorage.setItem("devkit.mqtt.connections", JSON.stringify([{ id: "m1", name: "Local Mosquitto", config: { host: "127.0.0.1", port: 51883, username: "devkit", passwordSecret: "e2e/mqtt-password" } }]));
+  // The second MQTT connection comes from connections.yaml: TLS through the SSH bastion, verified against the
+  // test CA with a server-name override (the tunnel ends on 127.0.0.1), and read-only.
+  await e2e.invoke("ws_write", {
+    root,
+    path: "connections.yaml",
+    content: `mqtt:
+  - id: m2
+    name: Mosquitto TLS via bastion
+    config:
+      host: devkit-test-mqtt
+      port: 8883
+      username: devkit
+      passwordSecret: e2e/mqtt-password
+      tls: true
+      caFile: ${E2E_OUT}/../.mqtt/ca.pem
+      serverName: mqtt.devkit.test
+      readOnly: true
+      ssh: { host: 127.0.0.1, port: 52222, user: devkit, auth: password, passwordSecret: e2e/ssh-password }
+`,
+  });
   // Redis seed data through the backend.
   await e2e.invoke("redis_connect", { id: "seed", config: { host: "127.0.0.1", port: 56379, db: 0, passwordSecret: "e2e/redis-password" } });
   const cmds = ["FLUSHDB", 'HSET user:1 name "Ada Lovelace" email ada@example.com tier pro logins 1234', 'HSET user:2 name "Grace Hopper" email grace@example.com tier team logins 77', 'SET session:9f2c \'{"userId":1,"roles":["admin","ops"],"exp":1767225600}\' EX 3600', "SET counter:visits 4096", "RPUSH queue:emails welcome reset-password invoice digest", "SADD tags:popular rust tauri react kafka redis", "ZADD leaderboard 980 ada 875 grace 640 linus 1200 margaret", "XADD events:orders * type created id 42", "XADD events:orders * type paid id 42"];
@@ -294,6 +316,92 @@ press(tabIn(kv, "Partitions"));
 await sleep(300);
 await snap("21-kafka-partitions");
 
+/* ---------- MQTT ---------- */
+go("mqtt");
+const mv = await waitFor(() => view("mqtt"), "mqtt view");
+const pick = async (root, label, text) => {
+  press(await waitFor(() => $(`[role="combobox"][aria-label="${label}"]`, root), label));
+  press(await waitFor(() => byText("[cmdk-item]", text), `${label}: ${text}`));
+  await sleep(250);
+};
+const mqttRows = () => $$('[data-testid="mqtt-messages"] .dk-grid-row', mv);
+const mqttRow = (text) => mqttRows().find((r) => r.textContent.includes(text));
+const mqttCount = (what) => Number(($('[data-testid="mqtt-count"]', mv)?.textContent.match(new RegExp(`([\\d,]+) ${what}`))?.[1] ?? "0").replace(/,/g, ""));
+const subscribeTo = async (filter, qosLabel) => {
+  setInput(await waitFor(() => $('input[aria-label="Topic filter"]', mv), "topic filter input"), filter);
+  press(byText('[aria-label="Subscription QoS"] [role="radio"]', qosLabel, mv));
+  await sleep(100);
+  press($('[data-testid="mqtt-subscribe"]', mv));
+  return waitFor(() => byText('[data-testid="mqtt-subs"] .dk-tree-row', filter, mv), `subscribed to ${filter}`);
+};
+
+await pick(mv, "MQTT connection", "Local Mosquitto");
+press(await waitFor(() => $('[data-testid="mqtt-connect"]', mv), "mqtt connect"));
+await waitFor(() => byText(".dk-badge", "Connected", mv), "mqtt connected", 20000);
+await check("mqtt: connected to mosquitto with the keychain password", true);
+const sub = await subscribeTo("devkit/e2e/#", "QoS 1");
+await check("mqtt: subscription granted QoS 1", sub.textContent.includes("q1"));
+await waitFor(() => mqttRow("devkit/e2e/config"), "retained message", 10000);
+await check("mqtt: retained message delivered on subscribe and marked", mqttRow("devkit/e2e/config").textContent.includes("yes"));
+press(tabIn(mv, "Publish"));
+setInput(await waitFor(() => $('input[aria-label="Publish topic"]', mv), "publish topic"), "devkit/e2e/orders/42");
+await sleep(100);
+press($('[data-testid="mqtt-publish"]', mv));
+await waitFor(() => byText(".dk-callout", "Published", mv), "published");
+await snap("36-mqtt-publish");
+press(tabIn(mv, "Messages"));
+await waitFor(() => mqttRow("devkit/e2e/orders/42"), "own publish received", 10000);
+await check("mqtt: publish from the UI arrives on the subscription", true);
+const receivedBefore = mqttCount("received");
+for (let i = 0; i < 20; i++) await e2e.invoke("mqtt_publish", { id: "mqtt-m1", topic: `devkit/e2e/sensors/s${i % 4}/temp`, payload: JSON.stringify({ sensor: `s${i % 4}`, celsius: 20 + i / 10, ok: i % 5 !== 0 }), qosLevel: 1, retain: false });
+await waitFor(() => mqttCount("received") >= receivedBefore + 20, "20 sensor messages", 10000);
+await check(`mqtt: burst of 20 received (${mqttCount("received")} in total)`, true);
+press(mqttRow("devkit/e2e/orders/42").querySelector(".dk-grid-cell"));
+await waitFor(() => $('[data-testid="mqtt-detail"] .dk-json', mv)?.textContent.includes("created"), "json detail");
+await check("mqtt: JSON payload rendered with the JSON viewer", true);
+await snap("35-mqtt-messages");
+const topicFilter = $('input[aria-label="Filter topics"]', mv);
+setInput(topicFilter, "devkit/e2e/sensors/+/temp");
+await sleep(300);
+await check(`mqtt: wildcard filter box keeps only sensor topics (${mqttRows().length} rows)`, mqttRows().length > 0 && mqttRows().every((r) => r.textContent.includes("/sensors/")));
+setInput(topicFilter, "");
+press($('[data-testid="mqtt-pause"]', mv));
+await sleep(200);
+const shownPaused = mqttCount("shown");
+for (let i = 0; i < 3; i++) await e2e.invoke("mqtt_publish", { id: "mqtt-m1", topic: `devkit/e2e/paused/${i}`, payload: "while paused", qosLevel: 0, retain: false });
+await waitFor(() => /held/.test($('[data-testid="mqtt-pause"]', mv).textContent), "messages held", 10000);
+await check("mqtt: pause holds new messages out of the list", mqttCount("shown") === shownPaused);
+press($('[data-testid="mqtt-pause"]', mv));
+await waitFor(() => mqttCount("shown") >= shownPaused + 3, "held messages shown after resume");
+await check("mqtt: resume shows the held messages", !!mqttRow("devkit/e2e/paused/2"));
+
+await pick(mv, "MQTT connection", "Mosquitto TLS via bastion");
+press(await waitFor(() => $('[data-testid="mqtt-connect"]', mv), "mqtt connect tls"));
+await waitFor(() => byText(".dk-badge", "Connected", mv) && byText('[data-testid="mqtt-route"]', "via SSH", mv), "mqtt tls connected", 30000);
+const route = $('[data-testid="mqtt-route"]', mv).textContent;
+await check(`mqtt/tls+ssh: connected from connections.yaml (${route})`, route.includes("TLS mqtt.devkit.test") && !route.includes("not verified"));
+await check("mqtt/tls+ssh: read-only badge shown", !!byText(".dk-badge", "read-only", mv));
+await subscribeTo("devkit/e2e/heartbeat", "QoS 0");
+await waitFor(() => mqttRow("devkit/e2e/heartbeat"), "heartbeat over TLS", 10000);
+await check("mqtt/tls+ssh: live messages arrive over TLS through the tunnel", true);
+await check("mqtt: another broker starts with an empty list", !mqttRow("/sensors/"));
+let refused = "";
+try {
+  await e2e.invoke("mqtt_publish", { id: "mqtt-m2", topic: "devkit/e2e/should-not-exist", payload: "x", qosLevel: 0, retain: false });
+} catch (e) {
+  refused = String(e);
+}
+await check("mqtt/read-only: backend refuses to publish", refused.includes("read-only"));
+press(mqttRow("devkit/e2e/heartbeat").querySelector(".dk-grid-cell"));
+await sleep(300);
+await snap("37-mqtt-tls-ssh-readonly");
+press(tabIn(mv, "Publish"));
+await sleep(200);
+await check("mqtt/read-only: publish button disabled with a warning", $('[data-testid="mqtt-publish"]', mv).disabled && !!byText(".dk-callout", "read-only", mv));
+press(tabIn(mv, "Messages"));
+press($('[data-testid="mqtt-disconnect"]', mv));
+await waitFor(() => !byText(".dk-badge", "Connected", mv), "mqtt disconnected");
+
 /* ---------- Utilities ---------- */
 go("utils");
 const uv = await waitFor(() => view("utils"), "utils view");
@@ -345,7 +453,7 @@ await sleep(400);
 await snap("34-db-light");
 
 /* ---------- cleanup ---------- */
-for (const n of ["e2e/pg-password", "e2e/mysql-password", "e2e/ssh-password", "e2e/redis-password", "e2e/api-key"]) await e2e.invoke("secret_delete", { name: n });
+for (const n of ["e2e/pg-password", "e2e/mysql-password", "e2e/ssh-password", "e2e/redis-password", "e2e/api-key", "e2e/mqtt-password"]) await e2e.invoke("secret_delete", { name: n });
 await check("keychain: e2e secrets removed", !(await e2e.invoke("secret_exists", { name: "e2e/api-key" })));
 await e2e.log(`DONE fails=${fails}`);
 await e2e.exit(fails ? 1 : 0);

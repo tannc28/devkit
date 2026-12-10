@@ -1,7 +1,7 @@
 [package]
 name = "devkit"
 version = "0.1.0"
-description = "DevKit: an all-in-one developer toolbox (API, Database, Redis, Kafka, Utilities)"
+description = "DevKit: an all-in-one developer toolbox (API, Database, Redis, Kafka, MQTT, Utilities)"
 authors = ["DevKit contributors"]
 license = "Apache-2.0"
 edition = "2024"
@@ -56,6 +56,9 @@ russh = { version = "0.66", default-features = false, features = ["ring", "flate
 redis = { version = "1", default-features = false, features = ["tokio-comp", "acl", "streams"] }
 # "ssl" links the system OpenSSL: needed for SSL / SASL_SSL and for SCRAM (PLAIN and SCRAM need no Cyrus SASL).
 rdkafka = { version = "0.40", default-features = false, features = ["tokio", "libz-static", "ssl"] }
+
+# MQTT (protocol only: TLS is done with the rustls/ring setup above, see mqtt.rs)
+rumqttc = { version = "0.25", default-features = false }
 
 # Secrets in the OS keychain
 keyring = "4"

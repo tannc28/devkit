@@ -275,4 +275,48 @@ export const kafka = {
   groups: (id: string) => invoke<KGroup[]>("kafka_groups", { id }),
 };
 
+/* ---------------- MQTT ---------------- */
+export interface MqttConfigWire {
+  host: string;
+  port?: number;
+  /** Empty = a random devkit-… id per connect. */
+  clientId?: string;
+  username?: string;
+  passwordSecret?: string;
+  tls?: boolean;
+  /** PEM CA file; empty = system trust store. */
+  caFile?: string;
+  verifyCert?: boolean;
+  /** TLS server name (SNI); empty = host. */
+  serverName?: string;
+  keepAliveSecs?: number;
+  /** Publishing is refused by the backend. */
+  readOnly?: boolean;
+  ssh?: SshConfigWire | null;
+}
+export interface MqttMessage {
+  topic: string;
+  payload: string;
+  binary: boolean;
+  truncated: boolean;
+  qos: number;
+  retain: boolean;
+  dup: boolean;
+  size: number;
+  atMs: number;
+}
+export type MqttEvent = { kind: "messages"; items: MqttMessage[] } | { kind: "connected"; sessionPresent: boolean } | { kind: "error"; message: string };
+export const mqtt = {
+  connect: (id: string, config: MqttConfigWire, onEvent: (e: MqttEvent) => void) => {
+    const ch = new Channel<MqttEvent>();
+    ch.onmessage = onEvent;
+    return invoke<{ clientId: string; route: string; readOnly: boolean }>("mqtt_connect", { id, config, onEvent: ch });
+  },
+  disconnect: (id: string) => invoke<void>("mqtt_disconnect", { id }),
+  /** Resolves with the QoS the broker granted. */
+  subscribe: (id: string, filter: string, qos: number) => invoke<number>("mqtt_subscribe", { id, filter, qosLevel: qos }),
+  unsubscribe: (id: string, filter: string) => invoke<void>("mqtt_unsubscribe", { id, filter }),
+  publish: (id: string, p: { topic: string; payload: string; qos: number; retain: boolean }) => invoke<void>("mqtt_publish", { id, topic: p.topic, payload: p.payload, qosLevel: p.qos, retain: p.retain }),
+};
+
 export const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2));

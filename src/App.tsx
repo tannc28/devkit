@@ -1,11 +1,11 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
-import { Send, Database, Layers, Workflow, Wrench, Settings as SettingsIcon, Palette, Sun, Moon, Monitor, Command as CommandIcon } from "lucide-react";
+import { Send, Database, Layers, Workflow, Wrench, RadioTower, Settings as SettingsIcon, Palette, Sun, Moon, Monitor, Command as CommandIcon } from "lucide-react";
 import { CommandPalette, DialogHost, Toaster, TooltipProvider, Tooltip, useRegisterCommands, Spinner, StatusBar, StatusItem, Kbd, type PaletteCommand } from "./ds";
 import { applyTheme, useSettings } from "./lib/settings";
 import { SettingsDialog } from "./shell/SettingsDialog";
 import { app } from "./lib/ipc";
 
-export type ModuleId = "api" | "db" | "redis" | "kafka" | "utils" | "gallery";
+export type ModuleId = "api" | "db" | "redis" | "kafka" | "utils" | "mqtt" | "gallery";
 
 /* Each module is its own chunk: the shell paints first, a module's code loads on first visit. */
 const MODULES: Record<ModuleId, { title: string; icon: ComponentType<{ size?: number }>; load: () => Promise<{ default: ComponentType }> }> = {
@@ -14,10 +14,11 @@ const MODULES: Record<ModuleId, { title: string; icon: ComponentType<{ size?: nu
   redis: { title: "Redis", icon: Layers, load: () => import("./modules/data/RedisModule") },
   kafka: { title: "Kafka", icon: Workflow, load: () => import("./modules/data/KafkaModule") },
   utils: { title: "Utilities", icon: Wrench, load: () => import("./modules/utils/UtilsModule") },
+  mqtt: { title: "MQTT", icon: RadioTower, load: () => import("./modules/data/MqttModule") },
   gallery: { title: "Design system", icon: Palette, load: () => import("./modules/gallery/Gallery") },
 };
 const LAZY = Object.fromEntries(Object.entries(MODULES).map(([k, m]) => [k, lazy(m.load)])) as unknown as Record<ModuleId, ComponentType>;
-const ORDER: ModuleId[] = ["api", "db", "redis", "kafka", "utils"];
+const ORDER: ModuleId[] = ["api", "db", "redis", "kafka", "utils", "mqtt"];
 
 /** Lets modules and E2E scripts switch module without prop drilling. */
 export const navigate = (m: ModuleId) => window.dispatchEvent(new CustomEvent("devkit:navigate", { detail: m }));
@@ -62,7 +63,7 @@ export default function App() {
       } else if (mod && e.key === ",") {
         e.preventDefault();
         setSettingsOpen(true);
-      } else if (mod && !e.shiftKey && !e.altKey && /^[1-5]$/.test(e.key)) {
+      } else if (mod && !e.shiftKey && !e.altKey && /^[1-6]$/.test(e.key)) {
         e.preventDefault();
         go(ORDER[Number(e.key) - 1]);
       } else if (mod && e.shiftKey && e.altKey && e.key.toLowerCase() === "d") {

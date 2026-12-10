@@ -5,6 +5,7 @@ mod error;
 mod files;
 mod hashing;
 mod kafka;
+mod mqtt;
 mod net;
 mod redis_mod;
 mod secrets;
@@ -88,7 +89,8 @@ pub fn run() {
         .manage(net::realtime::RealtimeState::default())
         .manage(db::DbState::default())
         .manage(redis_mod::RedisState::default())
-        .manage(kafka::KafkaState::default());
+        .manage(kafka::KafkaState::default())
+        .manage(mqtt::MqttState::default());
 
     macro_rules! handlers {
         ($($extra:path),*) => {
@@ -135,7 +137,12 @@ pub fn run() {
                 kafka::kafka_tail,
                 kafka::kafka_stop_tail,
                 kafka::kafka_produce,
-                kafka::kafka_groups
+                kafka::kafka_groups,
+                mqtt::mqtt_connect,
+                mqtt::mqtt_disconnect,
+                mqtt::mqtt_subscribe,
+                mqtt::mqtt_unsubscribe,
+                mqtt::mqtt_publish
                 $(, $extra)*
             ]
         };

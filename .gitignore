@@ -25,5 +25,6 @@ dist-ssr
 
 # DevKit
 e2e/screenshots/
+e2e/.mqtt/
 src-tauri/target/
 *.tmp~
