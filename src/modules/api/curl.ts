@@ -1,5 +1,6 @@
-import { newRequest, paramsFromUrl, type ApiRequest } from "./model";
+import { newRequest, paramsFromUrl, type ApiRequest, type FormField } from "./model";
 import type { KV } from "../../ds/components/layout";
+import type { HttpRequestWire } from "../../lib/ipc";
 
 /** Splits a shell command line into words (POSIX-ish: quotes, backslash escapes, line continuations). */
 export function shellWords(cmd: string): string[] {
@@ -64,7 +65,8 @@ export function parseCurl(cmd: string): ApiRequest {
   let url = "";
   const headers: KV[] = [];
   const data: string[] = [];
-  const form: KV[] = [];
+  const form: FormField[] = [];
+  let dataFile: string | undefined;
   let getMode = false;
   let user: string | undefined;
   for (let i = 1; i < w.length; i++) {
@@ -76,6 +78,8 @@ export function parseCurl(cmd: string): ApiRequest {
       const h = next();
       const j = h.indexOf(":");
       if (j > 0) headers.push({ key: h.slice(0, j).trim(), value: h.slice(j + 1).trim(), enabled: true });
+    } else if (a === "--data-binary" && w[i + 1]?.startsWith("@")) {
+      dataFile = next().slice(1);
     } else if (["-d", "--data", "--data-raw", "--data-binary", "--data-ascii", "--data-urlencode", "--json"].includes(a)) {
       const v = next();
       data.push(a === "--data-urlencode" ? encodeURIComponent(v).replace(/%3D/, "=") : v);
@@ -83,10 +87,17 @@ export function parseCurl(cmd: string): ApiRequest {
         if (!headers.some((h) => h.key.toLowerCase() === "content-type")) headers.push({ key: "Content-Type", value: "application/json", enabled: true });
         if (!headers.some((h) => h.key.toLowerCase() === "accept")) headers.push({ key: "Accept", value: "application/json", enabled: true });
       }
-    } else if (a === "-F" || a === "--form") {
+    } else if (a === "--form-string") {
       const v = next();
       const j = v.indexOf("=");
       form.push({ key: v.slice(0, j), value: v.slice(j + 1), enabled: true });
+    } else if (a === "-F" || a === "--form") {
+      const v = next();
+      const j = v.indexOf("=");
+      const value = v.slice(j + 1);
+      // name=@path uploads a file (curl's own ";type=" suffix is dropped: the backend guesses the type).
+      if (value.startsWith("@")) form.push({ key: v.slice(0, j), value: value.slice(1).split(";")[0], enabled: true, file: true });
+      else form.push({ key: v.slice(0, j), value, enabled: true });
     } else if (a === "-u" || a === "--user") user = next();
     else if (a === "-G" || a === "--get") getMode = true;
     else if (a === "-A" || a === "--user-agent") headers.push({ key: "User-Agent", value: next(), enabled: true });
@@ -104,8 +115,9 @@ export function parseCurl(cmd: string): ApiRequest {
   const ct = headers.find((h) => h.key.toLowerCase() === "content-type")?.value.toLowerCase() ?? "";
   const body = data.join("&");
   const req = newRequest({ url, headers: headers.filter((h) => !(form.length && h.key.toLowerCase() === "content-type")), params: paramsFromUrl(url) });
-  req.method = method ?? (data.length || form.length ? "POST" : "GET");
+  req.method = method ?? (data.length || form.length || dataFile ? "POST" : "GET");
   if (form.length) req.body = { type: "form", text: "", form };
+  else if (dataFile) req.body = { type: "binary", text: "", form: [], file: dataFile };
   else if (body) {
     const looksJson = /^\s*[[{]/.test(body);
     if (ct.includes("json") || (looksJson && !ct)) req.body = { type: "json", text: prettyJson(body), form: [] };
@@ -137,9 +149,13 @@ function prettyJson(s: string) {
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /** Renders a fully resolved request (headers already include auth) as a curl command. */
-export function toCurl(r: { method: string; url: string; headers: [string, string][]; body?: string | null }): string {
-  const lines = [r.method === "GET" && !r.body ? `curl ${q(r.url)}` : `curl -X ${r.method} ${q(r.url)}`];
-  for (const [k, v] of r.headers) lines.push(`-H ${q(`${k}: ${v}`)}`);
-  if (r.body) lines.push(`--data-raw ${q(r.body)}`);
+export function toCurl(r: Pick<HttpRequestWire, "method" | "url" | "headers" | "body" | "bodyFile" | "multipart">): string {
+  const hasBody = !!(r.body || r.bodyFile || r.multipart);
+  const lines = [r.method === "GET" && !hasBody ? `curl ${q(r.url)}` : `curl -X ${r.method} ${q(r.url)}`];
+  // curl -F writes its own multipart Content-Type (with its own boundary), so ours is left out.
+  for (const [k, v] of r.headers) if (!(r.multipart && k.toLowerCase() === "content-type")) lines.push(`-H ${q(`${k}: ${v}`)}`);
+  if (r.multipart) for (const p of r.multipart.parts) lines.push(p.file !== undefined ? `-F ${q(`${p.name}=@${p.file}`)}` : `--form-string ${q(`${p.name}=${p.value ?? ""}`)}`);
+  else if (r.bodyFile) lines.push(`--data-binary ${q("@" + r.bodyFile)}`);
+  else if (r.body) lines.push(`--data-raw ${q(r.body)}`);
   return lines.join(" \\\n  ");
 }

@@ -30,6 +30,8 @@ export function resolveRequest(r: ApiRequest, vars: Vars, opts: { timeoutMs?: nu
   }
 
   let body: string | null = null;
+  let bodyFile: string | null = null;
+  let multipart: HttpRequestWire["multipart"] = null;
   let method = r.method;
   if (r.kind === "graphql") {
     method = "POST";
@@ -64,15 +66,21 @@ export function resolveRequest(r: ApiRequest, vars: Vars, opts: { timeoutMs?: nu
         if (!has("content-type")) headers.push(["Content-Type", "application/x-www-form-urlencoded"]);
         break;
       case "form": {
+        // The backend assembles the body so file parts are read from disk at send time.
         const boundary = `----DevKitBoundary${Math.random().toString(16).slice(2)}`;
-        body =
-          r.body.form
-            .filter((f) => f.enabled && f.key)
-            .map((f) => `--${boundary}\r\nContent-Disposition: form-data; name="${t(f.key).replace(/"/g, "%22")}"\r\n\r\n${t(f.value)}\r\n`)
-            .join("") + `--${boundary}--\r\n`;
+        multipart = {
+          boundary,
+          parts: r.body.form.filter((f) => f.enabled && f.key).map((f) => (f.file ? { name: t(f.key), file: t(f.value) } : { name: t(f.key), value: t(f.value) })),
+        };
+        if (multipart.parts.some((p) => p.file !== undefined && !p.file.trim())) throw new Error("A multipart file field has no file selected");
         headers.push(["Content-Type", `multipart/form-data; boundary=${boundary}`]);
         break;
       }
+      case "binary":
+        bodyFile = t(r.body.file ?? "").trim();
+        if (!bodyFile) throw new Error("Pick a file for the binary body");
+        // Without an explicit Content-Type the backend guesses one from the file extension.
+        break;
     }
   }
 
@@ -81,7 +89,7 @@ export function resolveRequest(r: ApiRequest, vars: Vars, opts: { timeoutMs?: nu
   url = urlWithParams(url, params);
 
   return {
-    wire: { method, url, headers, body, timeoutMs: opts.timeoutMs ?? 30000, followRedirects: true, maxRedirects: 10, verifyTls: opts.verifyTls ?? true },
+    wire: { method, url, headers, body, bodyFile, multipart, timeoutMs: opts.timeoutMs ?? 30000, followRedirects: true, maxRedirects: 10, verifyTls: opts.verifyTls ?? true },
     missing: [...missing],
   };
 }

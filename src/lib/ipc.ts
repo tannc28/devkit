@@ -46,10 +46,21 @@ export interface HttpRequestWire {
   headers: [string, string][];
   body?: string | null;
   bodyBase64?: string | null;
+  /** Raw body read from this file by the backend at send time. */
+  bodyFile?: string | null;
+  /** multipart/form-data assembled by the backend; file parts are read from disk at send time. */
+  multipart?: { boundary: string; parts: MultipartPart[] } | null;
   timeoutMs?: number;
   followRedirects?: boolean;
   maxRedirects?: number;
   verifyTls?: boolean;
+}
+export interface MultipartPart {
+  name: string;
+  value?: string;
+  file?: string;
+  filename?: string;
+  contentType?: string;
 }
 export interface Timing {
   dnsMs: number;
@@ -78,6 +89,9 @@ export interface HttpResponseWire {
 export const http = {
   send: (id: string, req: HttpRequestWire) => invoke<HttpResponseWire>("http_send", { id, req }),
   cancel: (id: string) => invoke<boolean>("http_cancel", { id }),
+  fileMeta: (path: string) => invoke<{ name: string; size: number; contentType: string }>("file_meta", { path }),
+  /** Writes a response body to disk; returns the number of bytes written. */
+  saveBody: (path: string, body: { text?: string | null; base64?: string | null }) => invoke<number>("save_body", { path, text: body.text ?? null, base64: body.base64 ?? null }),
 };
 
 export type RtEvent =

@@ -34,7 +34,8 @@ export function Tabs({
   return (
     <RTabs.Root className={"dk-tabs " + (className ?? "")} value={value} onValueChange={onChange} style={{ height: "100%" }}>
       <div className="row" style={{ gap: 0, borderBottom: "1px solid var(--border-subtle)" }}>
-        <RTabs.List className="dk-tablist grow" style={{ borderBottom: 0 }}>
+        {/* Shrink and scroll inside the row: `.dk-tablist` is flex: none so it keeps its height in column layouts. */}
+        <RTabs.List className="dk-tablist grow" style={{ borderBottom: 0, flex: "1 1 auto", minWidth: 0 }}>
           {tabs.map((t) => (
             <RTabs.Trigger
               key={t.value}

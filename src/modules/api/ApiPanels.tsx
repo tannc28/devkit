@@ -1,12 +1,16 @@
 import { useMemo, useState } from "react";
-import { Plus, Trash2, KeyRound, Copy, Upload, FileUp } from "lucide-react";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { Plus, Trash2, KeyRound, Copy, Upload, FileUp, Download } from "lucide-react";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Badge, Button, Callout, Chips, confirmDialog, Dialog, Drawer, EmptyState, Field, IconButton, Input, JsonViewer, KeyValueEditor, promptDialog, Segmented, Select, Tabs, Textarea, toast, Toggle, type KV } from "../../ds";
 import { CodeEditor, type CodeLang } from "../../ds/components/code";
-import { errorText, files, secrets, type HttpResponseWire, type RtEvent } from "../../lib/ipc";
-import { requestToYaml, slug, type ApiRequest, type BodyType, type Environment, type ExtractAction, type SetAction } from "./model";
+import { errorText, files, http, secrets, type HttpResponseWire, type RtEvent } from "../../lib/ipc";
+import { requestToYaml, slug, type ApiRequest, type BodyType, type Environment, type ExtractAction, type FormField, type SetAction } from "./model";
 import { useApi } from "./store";
 import { importAny, type ImportedCollection } from "./importers";
+import { fmtBytes } from "./format";
+import { FileInput } from "./FileInput";
+import { BodyPreview } from "./BodyPreview";
+import { effectiveMime, headerValue, hexDump, mediaType, previewKind, responseBytes, suggestedFileName } from "./binary";
 
 /* ---------------- Request editor tabs ---------------- */
 
@@ -83,7 +87,8 @@ function AuthEditor({ req, onChange }: { req: ApiRequest; onChange: (p: Partial<
   );
 }
 
-const BODY_LANG: Record<BodyType, CodeLang> = { none: "text", json: "json", text: "text", xml: "xml", urlencoded: "text", form: "text" };
+const BODY_LANG: Record<BodyType, CodeLang> = { none: "text", json: "json", text: "text", xml: "xml", urlencoded: "text", form: "text", binary: "text" };
+const BODY_LABEL: Record<BodyType, string> = { none: "No body", json: "JSON", text: "TEXT", xml: "XML", urlencoded: "Form URL-encoded", form: "Multipart", binary: "Binary file" };
 
 function BodyEditor({ req, onChange }: { req: ApiRequest; onChange: (p: Partial<ApiRequest>) => void }) {
   const b = req.body;
@@ -94,7 +99,7 @@ function BodyEditor({ req, onChange }: { req: ApiRequest; onChange: (p: Partial<
         <Chips
           value={b.type}
           onChange={(type) => set({ type })}
-          options={(["none", "json", "text", "xml", "urlencoded", "form"] as BodyType[]).map((v) => ({ value: v, label: v === "urlencoded" ? "Form URL-encoded" : v === "form" ? "Multipart" : v === "none" ? "No body" : v.toUpperCase() }))}
+          options={(Object.keys(BODY_LABEL) as BodyType[]).map((v) => ({ value: v, label: BODY_LABEL[v] }))}
           ariaLabel="Body type"
         />
         <span className="grow" />
@@ -117,7 +122,40 @@ function BodyEditor({ req, onChange }: { req: ApiRequest; onChange: (p: Partial<
       <div className="grow" style={{ minHeight: 0 }}>
         {b.type === "none" && <EmptyState title="This request has no body" description="Pick a body type above." />}
         {(b.type === "json" || b.type === "text" || b.type === "xml") && <CodeEditor value={b.text} onChange={(text) => set({ text })} language={BODY_LANG[b.type]} flat ariaLabel="Request body" />}
-        {(b.type === "urlencoded" || b.type === "form") && <KeyValueEditor rows={b.form} onChange={(form) => set({ form })} keyPlaceholder="Field" />}
+        {b.type === "urlencoded" && <KeyValueEditor rows={b.form} onChange={(form) => set({ form })} keyPlaceholder="Field" />}
+        {b.type === "form" && (
+          <KeyValueEditor
+            rows={b.form}
+            onChange={(form) => set({ form })}
+            keyPlaceholder="Field"
+            valuePlaceholder="Value or file"
+            renderValue={(row: FormField, i, setRow) => (
+              <span className="row" style={{ gap: 6, width: "100%", minWidth: 0, paddingLeft: 4 }}>
+                <Segmented
+                  value={row.file ? "file" : "text"}
+                  onChange={(v) => setRow({ file: v === "file", value: "" } as Partial<FormField>)}
+                  options={[
+                    { value: "text", label: "Text" },
+                    { value: "file", label: "File" },
+                  ]}
+                  ariaLabel={`Field ${i + 1} kind`}
+                />
+                {row.file ? (
+                  <FileInput value={row.value} onChange={(value) => setRow({ value })} ariaLabel={`File for field ${i + 1}`} />
+                ) : (
+                  <input value={row.value} onChange={(e) => setRow({ value: e.target.value })} aria-label={`Value or file ${i + 1}`} style={{ flex: 1, minWidth: 0 }} />
+                )}
+              </span>
+            )}
+          />
+        )}
+        {b.type === "binary" && (
+          <div className="col" style={{ padding: 14, gap: 10 }}>
+            <Field label="File" hint="Sent as the raw request body, read from disk when you press Send. The collection stores only this path. Without a Content-Type header, one is guessed from the file extension.">
+              <FileInput variant="field" value={b.file ?? ""} onChange={(file) => set({ file })} ariaLabel="Body file" />
+            </Field>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -189,9 +227,7 @@ function ActionsEditor({ req, onChange }: { req: ApiRequest; onChange: (p: Parti
 export function statusTone(s: number) {
   return s >= 500 ? "danger" : s >= 400 ? "warning" : s >= 300 ? "info" : "success";
 }
-export function fmtBytes(n: number) {
-  return n < 1024 ? `${n} B` : n < 1048576 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1048576).toFixed(2)} MB`;
-}
+export { fmtBytes };
 export const fmtMs = (ms: number) => (ms < 1 ? `${ms.toFixed(2)} ms` : ms < 1000 ? `${ms.toFixed(ms < 10 ? 1 : 0)} ms` : `${(ms / 1000).toFixed(2)} s`);
 
 function langFor(res: HttpResponseWire): CodeLang {
@@ -203,10 +239,22 @@ function langFor(res: HttpResponseWire): CodeLang {
   return "text";
 }
 
+type BodyMode = "pretty" | "tree" | "raw" | "preview" | "hex";
+const MODE_LABEL: Record<BodyMode, string> = { pretty: "Pretty", tree: "Tree", raw: "Raw", preview: "Preview", hex: "Hex" };
+
 export function ResponseView({ res, curl }: { res: HttpResponseWire; curl: string }) {
   const [tab, setTab] = useState("body");
-  const [mode, setMode] = useState<"pretty" | "raw" | "tree">("pretty");
+  const [chosen, setChosen] = useState<BodyMode>();
   const lang = langFor(res);
+  const declared = mediaType(headerValue(res.headers, "content-type"));
+  const isText = res.body !== null;
+  // Bytes are decoded only when something needs them: binary bodies, or text that is really media (SVG).
+  const bytes = useMemo(() => (!isText || ["image", "video", "audio", "pdf"].includes(previewKind(declared) ?? "") ? responseBytes(res) : undefined), [res, isText, declared]);
+  const mime = bytes ? effectiveMime(declared, bytes) : declared;
+  const kind = previewKind(mime);
+  const modes: BodyMode[] = isText ? [...(kind ? (["preview"] as const) : []), "pretty", ...(lang === "json" ? (["tree"] as const) : []), "raw"] : [...(kind ? (["preview"] as const) : []), "hex"];
+  const fallback: BodyMode = kind && kind !== "html" ? "preview" : isText ? "pretty" : "hex";
+  const mode = chosen && modes.includes(chosen) ? chosen : fallback;
   const parsed = useMemo(() => {
     if (lang !== "json" || !res.body) return undefined;
     try {
@@ -216,16 +264,47 @@ export function ResponseView({ res, curl }: { res: HttpResponseWire; curl: strin
     }
   }, [res.body, lang]);
   const pretty = parsed !== undefined ? JSON.stringify(parsed, null, 2) : (res.body ?? "");
-  const body =
-    res.body === null ? (
-      <EmptyState title="Binary response" description={`${fmtBytes(res.decodedSize)} of non-UTF-8 data.`} />
+  const hex = useMemo(() => (mode === "hex" && bytes ? hexDump(bytes) : ""), [mode, bytes]);
+
+  const save = async () => {
+    try {
+      const path = await saveDialog({ defaultPath: suggestedFileName(res, mime), title: "Save response body" });
+      if (!path) return;
+      const n = await http.saveBody(path, { text: res.body, base64: res.bodyBase64 });
+      toast.success(`Saved ${fmtBytes(n)}`, path);
+    } catch (e) {
+      toast.error("Save failed", errorText(e));
+    }
+  };
+
+  const content =
+    mode === "preview" && kind ? (
+      <BodyPreview kind={kind} mime={mime} bytes={bytes} html={kind === "html" ? (res.body ?? "") : undefined} baseUrl={res.finalUrl} />
+    ) : mode === "hex" ? (
+      <pre className="mono small dk-selectable" style={{ margin: 0, padding: "8px 12px", overflow: "auto", height: "100%", whiteSpace: "pre" }} aria-label="Response body (hex)" data-testid="hex-view">
+        {hex}
+      </pre>
     ) : mode === "tree" && parsed !== undefined ? (
       <div style={{ overflow: "auto", height: "100%" }}>
         <JsonViewer value={parsed} />
       </div>
     ) : (
-      <CodeEditor value={mode === "raw" ? res.body : pretty} language={mode === "raw" ? "text" : lang} readOnly flat ariaLabel="Response body" />
+      <CodeEditor value={mode === "raw" ? (res.body ?? "") : pretty} language={mode === "raw" ? "text" : lang} readOnly flat ariaLabel="Response body" />
     );
+  const body = (
+    <div className="col fill" style={{ gap: 0, height: "100%" }}>
+      {res.truncated && (
+        <div style={{ padding: "8px 10px 0" }} data-testid="truncated-note">
+          <Callout tone="warning">
+            Body truncated at {fmtBytes(res.bodySize)}: the client keeps at most 64 MiB of a response, so this view and a saved file hold only the beginning.
+          </Callout>
+        </div>
+      )}
+      <div className="grow" style={{ minHeight: 0 }}>
+        {content}
+      </div>
+    </div>
+  );
   return (
     <Tabs
       value={tab}
@@ -233,18 +312,14 @@ export function ResponseView({ res, curl }: { res: HttpResponseWire; curl: strin
       actions={
         tab === "body" && (
           <>
-            <Segmented
-              value={mode}
-              onChange={setMode}
-              options={[
-                { value: "pretty", label: "Pretty" },
-                { value: "tree", label: "Tree" },
-                { value: "raw", label: "Raw" },
-              ]}
-              ariaLabel="Body view"
-            />
-            <IconButton label="Copy body" size="sm" onClick={() => navigator.clipboard.writeText(res.body ?? "").then(() => toast.success("Body copied"))}>
-              <Copy size={13} />
+            {modes.length > 1 && <Segmented value={mode} onChange={setChosen} options={modes.map((m) => ({ value: m, label: MODE_LABEL[m] }))} ariaLabel="Body view" />}
+            {isText && (
+              <IconButton label="Copy body" size="sm" onClick={() => navigator.clipboard.writeText(res.body ?? "").then(() => toast.success("Body copied"))}>
+                <Copy size={13} />
+              </IconButton>
+            )}
+            <IconButton label="Save body to file" size="sm" onClick={save} data-testid="save-body">
+              <Download size={13} />
             </IconButton>
           </>
         )

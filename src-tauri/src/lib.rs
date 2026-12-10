@@ -110,6 +110,8 @@ pub fn run() {
                 hashing::hash_text,
                 net::http::http_send,
                 net::http::http_cancel,
+                net::body::file_meta,
+                net::body::save_body,
                 net::realtime::sse_connect,
                 net::realtime::ws_connect,
                 net::realtime::ws_send,
