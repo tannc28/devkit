@@ -54,8 +54,9 @@ russh = { version = "0.66", default-features = false, features = ["ring", "flate
 
 # Redis + Kafka
 redis = { version = "1", default-features = false, features = ["tokio-comp", "acl", "streams"] }
-# "ssl" links the system OpenSSL: needed for SSL / SASL_SSL and for SCRAM (PLAIN and SCRAM need no Cyrus SASL).
-rdkafka = { version = "0.40", default-features = false, features = ["tokio", "libz-static", "ssl"] }
+# TLS for Kafka (SSL / SASL_SSL, and SCRAM) needs OpenSSL; PLAIN and SCRAM need no Cyrus SASL. Per-platform
+# OpenSSL choice is in the target sections at the end of this file.
+rdkafka = { version = "0.40", default-features = false, features = ["tokio", "libz-static"] }
 
 # MQTT (protocol only: TLS is done with the rustls/ring setup above, see mqtt.rs)
 rumqttc = { version = "0.25", default-features = false }
@@ -71,6 +72,14 @@ hmac = "0.12"
 
 webkit2gtk = { version = ">=2, <4", optional = true }
 cairo-rs = { version = ">=0.18, <0.23", optional = true, features = ["png"] }
+
+# Linux links the system OpenSSL (the .deb declares libssl3). macOS and Windows build OpenSSL into the app,
+# and librdkafka is built with CMake there (its configure script does not run on Windows).
+[target.'cfg(target_os = "linux")'.dependencies]
+rdkafka = { version = "0.40", default-features = false, features = ["ssl"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rdkafka = { version = "0.40", default-features = false, features = ["ssl-vendored", "cmake-build"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "test-util"] }

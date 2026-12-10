@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="96" alt="DevKit icon">
+
 # DevKit
 
 A light, fast, open-source desktop toolbox for developers: **API client**, **database client**, **Redis**, **Kafka** and **MQTT** browsers, and everyday **utilities**, all in one window. Built with Tauri 2 (Rust) and React. Licensed under Apache-2.0.
@@ -28,6 +30,22 @@ The shell has a `Ctrl+K` command palette, `Ctrl+1…6` to switch modules, `Ctrl+
 | Idle memory, 10 s after first paint | **PSS 235.5 MiB** in total (RSS 458.6 MiB) | sum over the app and its WebKit child processes from `/proc/<pid>/smaps_rollup`. PSS counts shared pages once, so it is the fairer number. Main process: RSS 168.0 MiB. |
 
 Run `python3 e2e/measure.py` after a release build to reproduce.
+
+## Install
+
+Download the installer for your system from the [latest release](https://github.com/tannc28/devkit/releases/latest).
+
+| System | File | Notes |
+|---|---|---|
+| Ubuntu / Debian | `DevKit_<version>_amd64.deb` | `sudo apt install ./DevKit_<version>_amd64.deb` |
+| Any Linux | `DevKit_<version>_amd64.AppImage` | `chmod +x` it, then run it |
+| macOS (Apple Silicon / Intel) | `DevKit_<version>_aarch64.dmg` / `DevKit_<version>_x64.dmg` | see below |
+| Windows | `DevKit_<version>_x64_en-US.msi` or `DevKit_<version>_x64-setup.exe` | see below |
+
+The macOS and Windows builds are **not code-signed** yet, so the system warns on first launch:
+
+- **macOS:** after dragging DevKit to Applications, run `xattr -dr com.apple.quarantine /Applications/DevKit.app` once, or open it with right-click → Open → Open.
+- **Windows:** SmartScreen shows "Windows protected your PC": click **More info** → **Run anyway**.
 
 ## Build and run
 
