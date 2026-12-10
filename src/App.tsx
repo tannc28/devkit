@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from "react";
-import { Send, Database, Layers, Workflow, Wrench, RadioTower, Settings as SettingsIcon, Palette, Sun, Moon, Monitor, Command as CommandIcon } from "lucide-react";
+import { Send, Database, Layers, Workflow, Wrench, RadioTower, Settings as SettingsIcon, Palette, Sun, Moon, Monitor, Command as CommandIcon, PanelLeftOpen, PanelLeftClose } from "lucide-react";
 import { CommandPalette, DialogHost, Toaster, TooltipProvider, Tooltip, useRegisterCommands, Spinner, StatusBar, StatusItem, Kbd, type PaletteCommand } from "./ds";
 import { applyTheme, useSettings } from "./lib/settings";
 import { SettingsDialog } from "./shell/SettingsDialog";
@@ -19,7 +19,7 @@ const MODULES: Record<ModuleId, { title: string; icon: ComponentType<{ size?: nu
   gallery: { title: "Design system", icon: Palette, load: () => import("./modules/gallery/Gallery") },
 };
 const LAZY = Object.fromEntries(Object.entries(MODULES).map(([k, m]) => [k, lazy(m.load)])) as unknown as Record<ModuleId, ComponentType>;
-const ORDER: ModuleId[] = ["api", "db", "redis", "kafka", "utils", "mqtt"];
+const ORDER: ModuleId[] = ["api", "db", "redis", "kafka", "mqtt", "utils"];
 
 /** Lets modules and E2E scripts switch module without prop drilling. */
 export const navigate = (m: ModuleId) => window.dispatchEvent(new CustomEvent("devkit:navigate", { detail: m }));
@@ -31,6 +31,13 @@ export default function App() {
   });
   const [visited, setVisited] = useState<Set<ModuleId>>(() => new Set([active]));
   const [paletteOpen, setPaletteOpen] = useState(false);
+  // Expanded sidebar shows labels next to the icons (like VS Code's Ctrl+B), remembered between launches.
+  const [expanded, setExpanded] = useState(() => localStorage.getItem("devkit.sidebar.expanded") === "1");
+  const toggleSidebar = () =>
+    setExpanded((v) => {
+      localStorage.setItem("devkit.sidebar.expanded", v ? "0" : "1");
+      return !v;
+    });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [version, setVersion] = useState("");
   const { theme, accentHue, setTheme } = useSettings();
@@ -64,6 +71,9 @@ export default function App() {
       } else if (mod && e.key === ",") {
         e.preventDefault();
         setSettingsOpen(true);
+      } else if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        toggleSidebar();
       } else if (mod && !e.shiftKey && !e.altKey && /^[1-6]$/.test(e.key)) {
         e.preventDefault();
         go(ORDER[Number(e.key) - 1]);
@@ -82,6 +92,7 @@ export default function App() {
       return { id: `go-${m}`, title: `Go to ${MODULES[m].title}`, group: "Navigate", icon: <Icon size={15} />, shortcut: `Mod+${i + 1}`, run: () => go(m) };
     }),
     { id: "go-gallery", title: "Open design system gallery", group: "Navigate", icon: <Palette size={15} />, keywords: ["components", "tokens"], run: () => go("gallery") },
+    { id: "toggle-sidebar", title: "Toggle sidebar labels", group: "App", icon: <PanelLeftOpen size={15} />, shortcut: "Mod+B", run: () => toggleSidebar() },
     { id: "settings", title: "Open settings", group: "App", icon: <SettingsIcon size={15} />, shortcut: "Mod+,", run: () => setSettingsOpen(true) },
     { id: "theme-light", title: "Theme: light", group: "App", icon: <Sun size={15} />, run: () => setTheme("light") },
     { id: "theme-dark", title: "Theme: dark", group: "App", icon: <Moon size={15} />, run: () => setTheme("dark") },
@@ -96,17 +107,26 @@ export default function App() {
     <TooltipProvider delayDuration={400}>
       <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
         <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
-          <nav className="dk-sidebar" aria-label="Modules">
+          <nav className="dk-sidebar" aria-label="Modules" data-expanded={expanded || undefined}>
             <div className="dk-sidebar-logo" aria-hidden>
               DK
             </div>
             {ORDER.map((m, i) => {
               const Icon = MODULES[m].icon;
-              return (
+              const item = (
+                <button key={m} className="dk-sidebar-item" aria-label={MODULES[m].title} aria-current={active === m ? "page" : undefined} onClick={() => go(m)} data-module={m}>
+                  <Icon size={19} />
+                  <span className="dk-sidebar-label">{MODULES[m].title}</span>
+                  <span className="dk-sidebar-hint">
+                    <Kbd keys={`Mod+${i + 1}`} />
+                  </span>
+                </button>
+              );
+              return expanded ? (
+                item
+              ) : (
                 <Tooltip key={m} content={MODULES[m].title} shortcut={`Mod+${i + 1}`} side="right">
-                  <button className="dk-sidebar-item" aria-label={MODULES[m].title} aria-current={active === m ? "page" : undefined} onClick={() => go(m)} data-module={m}>
-                    <Icon size={19} />
-                  </button>
+                  {item}
                 </Tooltip>
               );
             })}
@@ -114,16 +134,25 @@ export default function App() {
             <Tooltip content="Command palette" shortcut="Mod+K" side="right">
               <button className="dk-sidebar-item" aria-label="Command palette" onClick={() => setPaletteOpen(true)}>
                 <CommandIcon size={18} />
+                <span className="dk-sidebar-label">Commands</span>
               </button>
             </Tooltip>
             <Tooltip content={`Theme: ${theme}`} side="right">
               <button className="dk-sidebar-item" aria-label="Switch theme" onClick={cycleTheme}>
                 <ThemeIcon size={18} />
+                <span className="dk-sidebar-label">Theme: {theme}</span>
               </button>
             </Tooltip>
             <Tooltip content="Settings" shortcut="Mod+," side="right">
               <button className="dk-sidebar-item" aria-label="Settings" onClick={() => setSettingsOpen(true)}>
                 <SettingsIcon size={18} />
+                <span className="dk-sidebar-label">Settings</span>
+              </button>
+            </Tooltip>
+            <Tooltip content={expanded ? "Collapse sidebar" : "Expand sidebar"} shortcut="Mod+B" side="right">
+              <button className="dk-sidebar-item" aria-label={expanded ? "Collapse sidebar" : "Expand sidebar"} aria-expanded={expanded} onClick={toggleSidebar} data-testid="sidebar-toggle">
+                {expanded ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
+                <span className="dk-sidebar-label">Collapse</span>
               </button>
             </Tooltip>
           </nav>

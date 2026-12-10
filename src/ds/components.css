@@ -1760,3 +1760,50 @@
   font-size: var(--text-2xs);
   color: var(--text-muted);
 }
+
+/* ================= Sidebar: expanded mode (labels next to icons, Mod+B) ================= */
+.dk-sidebar {
+  transition: width var(--dur-base) var(--ease-out);
+}
+.dk-sidebar-label,
+.dk-sidebar-hint {
+  display: none;
+}
+.dk-sidebar[data-expanded] {
+  width: 200px;
+  align-items: stretch;
+  padding: var(--space-4) var(--space-3);
+}
+.dk-sidebar[data-expanded] .dk-sidebar-logo {
+  margin-left: var(--space-3);
+}
+.dk-sidebar[data-expanded] .dk-sidebar-item {
+  width: 100%;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-5);
+  padding: 0 var(--space-4);
+  border-radius: var(--radius-md);
+}
+.dk-sidebar[data-expanded] .dk-sidebar-item[aria-current="page"]::before {
+  left: -6px;
+}
+.dk-sidebar[data-expanded] .dk-sidebar-label {
+  display: inline;
+  flex: 1;
+  text-align: left;
+  font-size: var(--text-md);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dk-sidebar[data-expanded] .dk-sidebar-hint {
+  display: inline-flex;
+  opacity: 0;
+  transition: opacity var(--dur-fast);
+}
+.dk-sidebar[data-expanded] .dk-sidebar-item:hover .dk-sidebar-hint {
+  opacity: 1;
+}
