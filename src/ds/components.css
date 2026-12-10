@@ -638,11 +638,19 @@
   display: inline-flex;
 }
 .dk-tree-label {
+  flex: 0 1 auto;
+  min-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 .dk-tree-meta {
   margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: var(--text-xs);
   color: var(--text-muted);
   padding-left: var(--space-4);
@@ -731,6 +739,9 @@
 }
 .dk-grid-cell[data-active="true"] {
   box-shadow: inset 0 0 0 1px var(--accent);
+}
+.dk-grid-cell[data-selected] {
+  background: var(--accent-subtle);
 }
 .dk-grid-cell[data-null] {
   color: var(--text-disabled);
@@ -1806,4 +1817,144 @@
 }
 .dk-sidebar[data-expanded] .dk-sidebar-item:hover .dk-sidebar-hint {
   opacity: 1;
+}
+
+/* ---------------- Database: table filters, query plan, ER diagram ---------------- */
+.dk-table-filters {
+  flex: none;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dk-explain-head {
+  flex: none;
+  gap: var(--space-3);
+  height: 34px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  min-width: 0;
+}
+.dk-plan {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+}
+.dk-plan th {
+  position: sticky;
+  top: 0;
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: var(--bg-raised);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.dk-plan td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  vertical-align: top;
+  position: relative;
+}
+.dk-plan tr:hover td {
+  background: var(--bg-hover);
+}
+.dk-plan-bar {
+  display: block;
+  height: 3px;
+  margin-top: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0.6;
+}
+.dk-plan-twisty {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: transform 0.12s;
+}
+.dk-plan-twisty[data-open="true"] {
+  transform: rotate(90deg);
+}
+.dk-er {
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  background-image: radial-gradient(var(--border-subtle) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+.dk-er:active {
+  cursor: grabbing;
+}
+.dk-er-box {
+  fill: var(--bg-raised);
+  stroke: var(--border-default);
+}
+.dk-er-table:hover .dk-er-box {
+  stroke: var(--accent);
+}
+.dk-er-sep {
+  stroke: var(--border-subtle);
+}
+.dk-er-title {
+  font-size: 13px;
+  font-weight: 600;
+  fill: var(--text-primary);
+}
+.dk-er-col {
+  font-size: 12px;
+  fill: var(--text-primary);
+  font-family: var(--font-mono);
+}
+.dk-er-col[data-fk] {
+  fill: var(--accent-text);
+}
+.dk-er-type {
+  font-size: 11px;
+  fill: var(--text-muted);
+  font-family: var(--font-mono);
+}
+.dk-er-edge {
+  fill: none;
+  stroke: var(--text-muted);
+  stroke-width: 1.3;
+}
+.dk-er-edge[data-hot] {
+  stroke: var(--accent);
+  stroke-width: 2;
+}
+.dk-console-bar {
+  flex: none;
+  gap: var(--space-2);
+  height: 34px;
+  padding: 0 var(--space-4);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+.dk-history-item {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: inherit;
+  cursor: pointer;
+}
+.dk-history-item:hover {
+  border-color: var(--accent);
+}
+.dk-history-sql {
+  white-space: pre-wrap;
+  max-height: 72px;
+  overflow: hidden;
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ChevronRight, ArrowUp, ArrowDown } from "lucide-react";
+import { ContextMenu, type MenuItem } from "./overlay";
 
 /* ---------------- DataGrid: virtualized rows, resizable columns, sort, cell selection, inline edit ---------------- */
 export interface GridColumn {
@@ -20,6 +21,22 @@ export interface GridProps {
   onSelectRow?: (rowIndex: number) => void;
   selectedRow?: number;
   ariaLabel?: string;
+  /** Right-click menu for the selected range (row indexes into `rows`, column indexes into `columns`). */
+  contextMenu?: (sel: GridSelection) => MenuItem[];
+  /** Overrides the text shown in a cell (e.g. "DEFAULT" in a new row), without changing its value. */
+  cellLabel?: (rowIndex: number, colIndex: number) => string | undefined;
+  /** Added to the row numbers shown on the left (paged tables count from the page start). */
+  rowOffset?: number;
+}
+
+export interface GridSelection {
+  rows: number[];
+  cols: number[];
+}
+
+/** Tab-separated text of a range, the format spreadsheets paste. */
+export function rangeText(rows: Cell[][], sel: GridSelection): string {
+  return sel.rows.map((r) => sel.cols.map((c) => (rows[r][c] === null ? "" : String(rows[r][c]).replace(/[\t\r\n]+/g, " "))).join("\t")).join("\n");
 }
 
 const ROW_H = 26;
@@ -29,11 +46,13 @@ export function cellText(v: Cell): string {
   return String(v);
 }
 
-export function DataGrid({ columns, rows, onEdit, dirty, onSelectRow, selectedRow, ariaLabel }: GridProps) {
+export function DataGrid({ columns, rows, onEdit, dirty, onSelectRow, selectedRow, ariaLabel, contextMenu, cellLabel, rowOffset = 0 }: GridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const [widths, setWidths] = useState<number[]>([]);
   const [sort, setSort] = useState<{ col: number; dir: 1 | -1 } | null>(null);
   const [active, setActive] = useState<{ r: number; c: number } | null>(null);
+  // Range selection: from `anchor` to `active` (view row indexes). Shift+click / Shift+arrows extend it.
+  const [anchor, setAnchor] = useState<{ r: number; c: number } | null>(null);
   const [editing, setEditing] = useState<{ r: number; c: number; value: string } | null>(null);
 
   useEffect(() => {
@@ -46,6 +65,7 @@ export function DataGrid({ columns, rows, onEdit, dirty, onSelectRow, selectedRo
     setWidths(w);
     setSort(null);
     setActive(null);
+    setAnchor(null);
   }, [columns]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const order = useMemo(() => {
@@ -104,13 +124,41 @@ export function DataGrid({ columns, rows, onEdit, dirty, onSelectRow, selectedRo
   );
 
   const commit = (value: string | null) => {
-    if (editing && onEdit) onEdit(order[editing.r], editing.c, value);
+    // Leaving a NULL cell's editor untouched must not turn it into an empty string.
+    const untouchedNull = editing && value === "" && editing.value === "" && rows[order[editing.r]][editing.c] === null;
+    if (editing && onEdit && !untouchedNull) onEdit(order[editing.r], editing.c, value);
     setEditing(null);
     scrollRef.current?.focus();
   };
 
+  const range = useMemo(() => {
+    if (!active) return null;
+    const a = anchor ?? active;
+    return { r0: Math.min(a.r, active.r), r1: Math.max(a.r, active.r), c0: Math.min(a.c, active.c), c1: Math.max(a.c, active.c) };
+  }, [active, anchor]);
+  const multi = !!range && (range.r0 !== range.r1 || range.c0 !== range.c1);
+  const selection = (): GridSelection => {
+    if (!range) return { rows: [], cols: [] };
+    const rs: number[] = [];
+    for (let r = range.r0; r <= range.r1; r++) rs.push(order[r]);
+    const cs: number[] = [];
+    for (let c = range.c0; c <= range.c1; c++) cs.push(c);
+    return { rows: rs, cols: cs };
+  };
+  const pick = (r: number, c: number, extend: boolean) => {
+    setActive({ r, c });
+    if (!extend) setAnchor({ r, c });
+    onSelectRow?.(order[r]);
+  };
+
   const onKey = (e: KeyboardEvent) => {
     if (editing || !order.length) return;
+    if ((e.ctrlKey || e.metaKey) && e.key === "a") {
+      setAnchor({ r: 0, c: 0 });
+      setActive({ r: order.length - 1, c: columns.length - 1 });
+      e.preventDefault();
+      return;
+    }
     const a = active ?? { r: 0, c: 0 };
     let { r, c } = a;
     if (e.key === "ArrowDown") r++;
@@ -124,19 +172,18 @@ export function DataGrid({ columns, rows, onEdit, dirty, onSelectRow, selectedRo
       e.preventDefault();
       return;
     } else if ((e.ctrlKey || e.metaKey) && e.key === "c" && active) {
-      navigator.clipboard.writeText(cellText(rows[order[active.r]][active.c]));
+      navigator.clipboard.writeText(multi ? rangeText(rows, selection()) : cellText(rows[order[active.r]][active.c]));
       return;
     } else return;
     e.preventDefault();
     r = Math.max(0, Math.min(order.length - 1, r));
     c = Math.max(0, Math.min(columns.length - 1, c));
-    setActive({ r, c });
-    onSelectRow?.(order[r]);
+    pick(r, c, e.shiftKey);
     virt.scrollToIndex(r);
   };
 
-  return (
-    <div ref={scrollRef} className="dk-grid" tabIndex={0} role="grid" aria-label={ariaLabel} aria-rowcount={rows.length} aria-colcount={columns.length} onKeyDown={onKey}>
+  const grid = (
+    <div ref={scrollRef} className="dk-grid" tabIndex={0} role="grid" aria-label={ariaLabel} aria-rowcount={rows.length} aria-colcount={columns.length} aria-multiselectable={!!contextMenu || undefined} onKeyDown={onKey}>
       <div className="dk-grid-header" style={{ width: total }} role="row">
         <div className="dk-grid-rownum" style={{ lineHeight: "34px", background: "var(--bg-raised)" }}>
           #
@@ -166,7 +213,7 @@ export function DataGrid({ columns, rows, onEdit, dirty, onSelectRow, selectedRo
           const row = rows[ri];
           return (
             <div key={vr.key} className="dk-grid-row" role="row" aria-rowindex={vr.index + 2} aria-selected={selectedRow === ri} style={{ top: vr.start, width: total }}>
-              <div className="dk-grid-rownum">{ri + 1}</div>
+              <div className="dk-grid-rownum">{ri + 1 + rowOffset}</div>
               {row.map((v, ci) => {
                 const isEditing = editing?.r === vr.index && editing.c === ci;
                 const isNum = typeof v === "number";
@@ -179,11 +226,13 @@ export function DataGrid({ columns, rows, onEdit, dirty, onSelectRow, selectedRo
                     data-num={isNum || undefined}
                     data-dirty={dirty?.has(`${ri}:${ci}`) || undefined}
                     data-active={active?.r === vr.index && active.c === ci}
+                    data-selected={(multi && range && vr.index >= range.r0 && vr.index <= range.r1 && ci >= range.c0 && ci <= range.c1) || undefined}
                     style={{ width: cols[ci] }}
                     title={v !== null && String(v).length > 40 ? String(v).slice(0, 2000) : undefined}
-                    onClick={() => {
-                      setActive({ r: vr.index, c: ci });
-                      onSelectRow?.(ri);
+                    onClick={(e) => pick(vr.index, ci, e.shiftKey)}
+                    onContextMenu={() => {
+                      const inside = range && vr.index >= range.r0 && vr.index <= range.r1 && ci >= range.c0 && ci <= range.c1;
+                      if (!inside) pick(vr.index, ci, false);
                     }}
                     onDoubleClick={() => beginEdit(vr.index, ci)}
                   >
@@ -204,7 +253,7 @@ export function DataGrid({ columns, rows, onEdit, dirty, onSelectRow, selectedRo
                         onBlur={(e) => commit(e.target.value)}
                       />
                     ) : (
-                      cellText(v)
+                      (cellLabel?.(ri, ci) ?? cellText(v))
                     )}
                   </div>
                 );
@@ -215,6 +264,7 @@ export function DataGrid({ columns, rows, onEdit, dirty, onSelectRow, selectedRo
       </div>
     </div>
   );
+  return contextMenu ? <ContextMenu items={contextMenu(selection())}>{grid}</ContextMenu> : grid;
 }
 
 /* ---------------- JSON viewer: collapsible tree, lazy for big arrays ---------------- */

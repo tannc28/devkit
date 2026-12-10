@@ -5,8 +5,27 @@ pub fn split_statements(sql: &str) -> Vec<String> {
     let mut out = vec![];
     let mut start = 0;
     let mut i = 0;
+    // BEGIN … END bodies of SQLite triggers and MySQL routines hold `;` that do not end the statement.
+    let mut depth = 0i32;
     while i < b.len() {
         match b[i] {
+            c if c.is_ascii_alphabetic() && (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_')) => {
+                let end = (i..b.len()).find(|&j| !(b[j].is_ascii_alphanumeric() || b[j] == b'_')).unwrap_or(b.len());
+                let word = sql[i..end].to_ascii_lowercase();
+                if matches!(word.as_str(), "begin" | "case" | "end") && has_block_body(&sql[start..i]) {
+                    if word == "end" {
+                        let next = sql[end..].trim_start().split(|c: char| !c.is_ascii_alphabetic()).next().unwrap_or("").to_ascii_lowercase();
+                        if !matches!(next.as_str(), "if" | "loop" | "while" | "repeat") {
+                            depth = (depth - 1).max(0);
+                        }
+                    } else {
+                        depth += 1;
+                    }
+                }
+                i = end;
+                continue;
+            }
+            b';' if depth > 0 => {}
             b'\'' | b'"' | b'`' => {
                 let q = b[i];
                 i += 1;
@@ -71,6 +90,13 @@ pub fn split_statements(sql: &str) -> Vec<String> {
     out
 }
 
+/// Statement heads whose body is a BEGIN … END block (`CREATE [TEMP] TRIGGER`, MySQL `CREATE PROCEDURE/FUNCTION`).
+fn has_block_body(head: &str) -> bool {
+    let h = strip_leading_comments(head).to_ascii_lowercase();
+    let words: Vec<&str> = h.split_whitespace().take(6).collect();
+    words.first() == Some(&"create") && words.iter().any(|w| matches!(*w, "trigger" | "procedure" | "function")) && !h.contains('$')
+}
+
 /// True when the text holds only whitespace and comments.
 fn is_blank(s: &str) -> bool {
     let mut rest = s.trim();
@@ -118,6 +144,14 @@ mod tests {
         assert_eq!(st[0], "select 'a;b' as x");
         assert!(st[1].ends_with("/* ; */"));
         assert!(st[2].contains("return 1; end $$"));
+    }
+    #[test]
+    fn trigger_and_routine_bodies_stay_whole() {
+        let st = split_statements("create trigger t after insert on a begin update b set n = n + 1; select case when 1 then 2 end; end; select 1");
+        assert_eq!(st.len(), 2, "{st:?}");
+        let my = split_statements("CREATE PROCEDURE p() BEGIN IF 1 THEN SELECT 1; END IF; SELECT 2; END; select 3");
+        assert_eq!(my.len(), 2, "{my:?}");
+        assert_eq!(split_statements("begin; update t set a = 1; commit").len(), 3);
     }
     #[test]
     fn escaped_quotes() {

@@ -1,5 +1,7 @@
 //! Database connections: PostgreSQL, MySQL/MariaDB and SQLite behind one small interface,
 //! optionally reached through an SSH tunnel.
+pub mod dialect;
+pub mod explorer;
 pub mod mysql;
 pub mod pg;
 pub mod sqlite;
@@ -10,6 +12,7 @@ use crate::ssh::{SshConfig, Tunnel};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -74,6 +77,8 @@ pub struct ResultSet {
 pub struct QueryOutput {
     pub results: Vec<ResultSet>,
     pub elapsed_ms: f64,
+    /// Manual transaction mode: a transaction is open and waits for Commit or Rollback.
+    pub in_tx: bool,
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -150,6 +155,15 @@ pub struct Entry {
     pub kind: DbKind,
     pub read_only: bool,
     pub _tunnel: Option<Tunnel>,
+    /// Manual transaction mode (auto-commit off).
+    pub manual: AtomicBool,
+    pub in_tx: AtomicBool,
+}
+
+impl Entry {
+    pub fn new(conn: Conn, kind: DbKind, read_only: bool, tunnel: Option<Tunnel>) -> Self {
+        Entry { conn, kind, read_only, _tunnel: tunnel, manual: AtomicBool::new(false), in_tx: AtomicBool::new(false) }
+    }
 }
 
 #[derive(Default)]
@@ -194,7 +208,7 @@ pub async fn db_connect(state: tauri::State<'_, DbState>, id: String, config: Db
             (Conn::Lite(c), v)
         }
     };
-    let entry = Arc::new(Entry { conn, kind: cfg.kind, read_only: cfg.read_only, _tunnel: tunnel });
+    let entry = Arc::new(Entry::new(conn, cfg.kind, cfg.read_only, tunnel));
     state.conns.lock().unwrap().insert(id, entry);
     Ok(ConnectInfo { server_version: version, via_ssh: via })
 }
@@ -218,13 +232,61 @@ pub async fn db_schema(state: tauri::State<'_, DbState>, id: String) -> AppResul
 pub async fn db_query(state: tauri::State<'_, DbState>, id: String, sql: String, limit: Option<usize>) -> AppResult<QueryOutput> {
     let e = state.get(&id)?;
     let limit = limit.unwrap_or(1000).clamp(1, 1_000_000);
+    if e.read_only && dialect::lifts_read_only(&sql) {
+        return Err(AppError::msg("this connection is read-only: statements that switch the session to read-write are refused"));
+    }
     let t = Instant::now();
-    let results = match &e.conn {
-        Conn::Pg(c) => c.query(&sql, limit).await?,
-        Conn::My(c) => c.query(&sql, limit).await?,
-        Conn::Lite(c) => c.query(&sql, limit).await?,
-    };
-    Ok(QueryOutput { results, elapsed_ms: t.elapsed().as_secs_f64() * 1000.0 })
+    if e.manual.load(Ordering::SeqCst) && !e.in_tx.load(Ordering::SeqCst) {
+        // MySQL opens the transaction itself (autocommit=0); the others need an explicit BEGIN.
+        if e.kind != DbKind::Mysql {
+            explorer::run(&e, "BEGIN", 1).await?;
+        }
+        e.in_tx.store(true, Ordering::SeqCst);
+    }
+    let out = explorer::run(&e, &sql, limit).await;
+    // A script that ends the transaction itself (COMMIT / ROLLBACK typed in the console) closes it here too.
+    if e.manual.load(Ordering::SeqCst) {
+        let last = split::split_statements(&sql).last().map(|s| s.trim().to_ascii_lowercase()).unwrap_or_default();
+        if out.is_ok() && ["commit", "rollback", "end", "abort"].iter().any(|k| last == *k || last.starts_with(&format!("{k} "))) {
+            e.in_tx.store(false, Ordering::SeqCst);
+        }
+    }
+    Ok(QueryOutput { results: out?, elapsed_ms: t.elapsed().as_secs_f64() * 1000.0, in_tx: e.in_tx.load(Ordering::SeqCst) })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TxState {
+    pub manual: bool,
+    pub in_tx: bool,
+}
+
+fn tx_state(e: &Entry) -> TxState {
+    TxState { manual: e.manual.load(Ordering::SeqCst), in_tx: e.in_tx.load(Ordering::SeqCst) }
+}
+
+/// Auto-commit (false) or manual transactions (true). Read-only sessions stay read-only either way:
+/// the transactions they open are read-only on the server.
+#[tauri::command]
+pub async fn db_set_tx_mode(state: tauri::State<'_, DbState>, id: String, manual: bool) -> AppResult<TxState> {
+    let e = state.get(&id)?;
+    if !manual && e.in_tx.load(Ordering::SeqCst) {
+        return Err(AppError::msg("a transaction is open: commit or roll it back first"));
+    }
+    if e.kind == DbKind::Mysql {
+        explorer::run(&e, if manual { "SET autocommit = 0" } else { "SET autocommit = 1" }, 1).await?;
+    }
+    e.manual.store(manual, Ordering::SeqCst);
+    Ok(tx_state(&e))
+}
+
+/// Ends the open manual transaction with COMMIT or ROLLBACK.
+#[tauri::command]
+pub async fn db_end_tx(state: tauri::State<'_, DbState>, id: String, commit: bool) -> AppResult<TxState> {
+    let e = state.get(&id)?;
+    explorer::run(&e, if commit { "COMMIT" } else { "ROLLBACK" }, 1).await?;
+    e.in_tx.store(false, Ordering::SeqCst);
+    Ok(tx_state(&e))
 }
 
 #[tauri::command]
@@ -331,6 +393,9 @@ pub async fn db_apply_edits(state: tauri::State<'_, DbState>, id: String, edits:
     }
     if e.read_only {
         return Err(AppError::msg("this connection is read-only"));
+    }
+    if e.in_tx.load(Ordering::SeqCst) {
+        return Err(AppError::msg("a manual transaction is open: commit or roll it back before applying row edits"));
     }
     match &e.conn {
         Conn::Pg(c) => c.run_in_tx(&statements).await?,

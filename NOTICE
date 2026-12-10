@@ -21,6 +21,7 @@ Frontend (npm)
   lucide-react ................................ ISC
   yaml ........................................ ISC
   cronstrue, cron-parser ...................... MIT
+  sql-formatter (with nearley) ................ MIT
   @tauri-apps/api, plugin-dialog, plugin-opener MIT OR Apache-2.0
 
 Backend (Rust crates)

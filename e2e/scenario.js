@@ -399,14 +399,139 @@ await sleep(800);
 const verify = await e2e.invoke("db_query", { id: "pg", sql: "select status from orders where id = 1", limit: 1 });
 await check(`db/postgres: row edit committed (status ${before} → ${verify.results[0].rows[0][0]})`, verify.results[0].rows[0][0] === "refunded");
 
+/* ---------- Database: explorer, DDL, table editor, explain, transactions, export, ER ---------- */
+const dbTree = () => $('[data-testid="db-tree"]', dbv);
+const treeRow = (text) => $$(".dk-tree-row", dbTree()).find((r) => r.querySelector(".dk-tree-label")?.textContent === text);
+const dbTab = (text) => $$('[role="tab"]', dbv).find((t) => t.textContent.trim() === text);
+const menuPick = async (target, text) => {
+  const r = target.getBoundingClientRect();
+  target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: r.left + 20, clientY: r.top + 6, button: 2 }));
+  // A plain click selects the item; synthetic pointerdown can be taken for an outside press and dismiss the menu.
+  (await waitFor(() => byText('[role="menuitem"]', text), `menu item ${text}`)).click();
+  await sleep(300);
+};
+// CodeMirror 6 keeps its view on the content element's tile; used only to type into the console.
+const setConsoleSql = (text) => {
+  const v = $(".cm-content", dbv).cmTile.root.view;
+  v.dispatch({ changes: { from: 0, to: v.state.doc.length, insert: text }, selection: { anchor: 0 } });
+};
+const pickIn = async (label, text) => {
+  press(await waitFor(() => $(`[role="combobox"][aria-label="${label}"]`, dbv), label));
+  press(await waitFor(() => byText("[cmdk-item]", text), `${label}: ${text}`));
+  await sleep(250);
+};
+const radio = (root, text) => $$('[role="radio"]', root).find((b) => b.textContent.trim() === text);
+
+press(treeRow("orders"));
+press(await waitFor(() => treeRow("Indexes"), "indexes folder"));
+press(await waitFor(() => treeRow("Foreign keys"), "foreign keys folder"));
+await waitFor(() => treeRow("orders_pkey") && treeRow("orders_customer_id_fkey"), "index and foreign key rows");
+await check("db/explorer: orders lists its primary-key index and its foreign key to customers", treeRow("orders_customer_id_fkey").textContent.includes("→ customers(id)") && !!treeRow("Columns") && !!treeRow("Sequences"));
+await snap("16-db-explorer-tree");
+
+await menuPick(treeRow("orders"), "Show DDL");
+const ddlText = await waitFor(() => $('[data-testid="db-ddl"] .cm-content', dbv)?.textContent, "DDL tab");
+await check("db/ddl: Show DDL builds CREATE TABLE with the primary and foreign key", ddlText.includes("CREATE TABLE public.orders") && ddlText.includes("PRIMARY KEY (id)") && ddlText.includes("REFERENCES customers(id)"));
+await snap("17-db-ddl");
+
+// Table editor: server-side WHERE, total count, paging, page size.
+press(dbTab("orders"));
+const filterBox = await waitFor(() => $('[data-testid="db-filter"]', dbv), "filter box");
+setInput(filterBox, "status = 'paid'");
+key(filterBox, "Enter");
+const paid = (await e2e.invoke("db_query", { id: "pg", sql: "select count(*) from orders where status = 'paid'", limit: 1 })).results[0].rows[0][0];
+const pageLabel = () => $('[data-testid="db-page-label"]', dbv)?.textContent ?? "";
+await waitFor(() => pageLabel() === `1–500 of ${paid.toLocaleString()}`, `filtered total ${paid}`);
+const statuses = () => $$(".dk-grid-row", dbv).map((r) => r.querySelectorAll(".dk-grid-cell")[3]?.textContent);
+await check(`db/table: WHERE filter runs on the server (${pageLabel()}, every visible row paid)`, statuses().length > 5 && statuses().every((x) => x === "paid"));
+press($('[data-testid="db-page-next"]', dbv));
+await waitFor(() => pageLabel().startsWith("501–1,000"), "page 2");
+await check("db/table: next page continues the numbering at 501", $$(".dk-grid-row", dbv)[0]?.querySelector(".dk-grid-rownum")?.textContent === "501");
+await pickIn("Page size", "1000 rows");
+await waitFor(() => pageLabel() === `1–1,000 of ${paid.toLocaleString()}`, "page size 1000");
+await check("db/table: page size 1000 restarts at the first page", pageLabel().startsWith("1–1,000"));
+await snap("18-db-table-editor");
+
+// Explain plan of the statement under the cursor.
+press(dbTab("Console 1"));
+await waitFor(() => $(".cm-content", dbv), "console editor");
+setConsoleSql("SELECT * FROM orders WHERE customer_id = 2 ORDER BY total DESC;\nSELECT 1;");
+press($('[data-testid="db-explain"]', dbv));
+await waitFor(() => $('[data-testid="db-explain-view"] [data-plan-node]', dbv), "plan tree");
+const planNodes = $$("[data-plan-node]", dbv).map((r) => r.dataset.planNode);
+await check(`db/explain: plan tree of the first statement (${planNodes.join(" > ")})`, planNodes[0] === "Sort" && planNodes.some((n) => n.startsWith("Seq Scan on orders")) && /\d+\.\d+\.\.\d+/.test($("[data-plan-node] td:nth-child(2)", dbv).textContent));
+await snap("19-db-explain");
+press(radio(dbv, "Raw"));
+const rawPlan = await waitFor(() => $('[data-testid="db-explain-view"] .cm-content', dbv)?.textContent, "raw plan");
+await check("db/explain: raw JSON plan one click away", rawPlan.includes('"Node Type"') && rawPlan.includes('"Total Cost"'));
+
+// Manual transaction: the change is visible to this session only, then rolled back.
+press(radio($('[data-testid="db-tx-mode"]', dbv), "Manual"));
+await waitFor(() => $('[data-testid="db-rollback"]', dbv), "manual mode");
+setConsoleSql("UPDATE customers SET tier = 'trial' WHERE id = 1");
+press($('[data-testid="db-run"]', dbv));
+await waitFor(() => $('[data-testid="db-tx-open"]', dbv), "transaction open");
+await e2e.invoke("db_connect", { id: "pg-verify", config: { kind: "postgres", host: "127.0.0.1", port: 55432, user: "postgres", passwordSecret: "e2e/pg-password", database: "shop", ssl: "disable" } });
+const tierOther = (await e2e.invoke("db_query", { id: "pg-verify", sql: "select tier from customers where id = 1" })).results[0].rows[0][0];
+const tierSame = (await e2e.invoke("db_query", { id: "pg", sql: "select tier from customers where id = 1" })).results[0].rows[0][0];
+await check(`db/tx: open transaction is private (this session ${tierSame}, other session ${tierOther})`, tierSame === "trial" && tierOther === "pro");
+await snap("20-db-transaction-open");
+press($('[data-testid="db-rollback"]', dbv));
+await waitFor(() => !$('[data-testid="db-tx-open"]', dbv), "transaction closed");
+// Read through the other session: a query on "pg" in manual mode would open a new transaction.
+const tierAfter = (await e2e.invoke("db_query", { id: "pg-verify", sql: "select tier from customers where id = 1" })).results[0].rows[0][0];
+await check(`db/tx: Roll back restores the row (tier ${tierAfter})`, tierAfter === "pro");
+press(radio($('[data-testid="db-tx-mode"]', dbv), "Auto-commit"));
+await waitFor(() => !$('[data-testid="db-rollback"]', dbv), "auto-commit again");
+await e2e.invoke("db_disconnect", { id: "pg-verify" });
+
+// A read-only session stays read-only in manual mode and refuses to be switched back to read-write.
+await e2e.invoke("db_connect", { id: "pg-ro", config: { kind: "postgres", host: "127.0.0.1", port: 55432, user: "postgres", passwordSecret: "e2e/pg-password", database: "shop", ssl: "disable", readOnly: true } });
+await e2e.invoke("db_set_tx_mode", { id: "pg-ro", manual: true });
+const roErr = async (sql) => e2e.invoke("db_query", { id: "pg-ro", sql }).then(() => "ran", (e) => String(e));
+const lift = await roErr("SET default_transaction_read_only = off");
+await e2e.invoke("db_end_tx", { id: "pg-ro", commit: false });
+const write = await roErr("UPDATE customers SET tier = 'x' WHERE id = 1");
+await check(`db/read-only: manual mode cannot lift read-only (${lift.slice(0, 40)} / ${write.slice(0, 60)})`, lift.includes("read-only") && write.includes("read-only"));
+await e2e.invoke("db_disconnect", { id: "pg-ro" });
+
+// Export: Markdown preview of a query result.
+setConsoleSql("SELECT id, name, tier FROM customers ORDER BY id");
+await runSql();
+press($('[data-testid="db-export"]', dbv));
+await waitFor(() => $('[data-testid="db-export-preview"]'), "export dialog");
+radio($('[data-testid="db-export-format"]'), "Markdown").click();
+const md = await waitFor(() => $('[data-testid="db-export-preview"] .cm-content')?.textContent.includes("| --- |") && $('[data-testid="db-export-preview"] .cm-content').textContent, "markdown preview");
+await check("db/export: Markdown table of the result", md.includes("| id | name | tier |") && md.includes("| 1 | Ada Lovelace | pro |"));
+await snap("21-db-export");
+key(document.activeElement, "Escape");
+await waitFor(() => !$('[data-testid="db-export-preview"]'), "export dialog closed");
+
+// ER diagram of the schema.
+await menuPick(treeRow("public"), "ER diagram");
+await waitFor(() => $('[data-testid="db-er"] [data-table="orders"]', dbv), "ER diagram");
+await check(`db/er: diagram shows both tables and the foreign key (${$('[data-testid="db-er-summary"]', dbv).textContent.trim()})`, !!$('[data-testid="db-er"] [data-table="customers"]', dbv) && $$(".dk-er-edge", dbv).length === 1);
+await snap("22-db-er-diagram");
+press(dbTab("Console 1"));
+await sleep(200);
+
 await connectDb("Shop (MySQL)");
 await runSql();
 await check("db/mysql: products query returns 4 rows", $('[data-testid="db-result-meta"]', dbv).textContent.includes("4"));
+setConsoleSql("SELECT * FROM products WHERE price > 50");
+press($('[data-testid="db-explain"]', dbv));
+await waitFor(() => $('[data-testid="db-explain-view"] [data-plan-node]', dbv), "mysql plan");
+await check("db/mysql: explain plan tree shows the products table", $$("[data-plan-node]", dbv).some((r) => r.dataset.planNode === "table products"));
 await snap("13-db-mysql");
 
 await connectDb("Local file (SQLite)");
 await runSql();
 await check("db/sqlite: notes query returns 3 rows", $('[data-testid="db-result-meta"]', dbv).textContent.includes("3"));
+await menuPick(await waitFor(() => treeRow("notes"), "notes in tree"), "Show DDL");
+const liteDdl = await waitFor(() => $('[data-testid="db-ddl"] .cm-content', dbv)?.textContent, "sqlite DDL");
+await check("db/sqlite: Show DDL reads sqlite_master", liteDdl.includes("CREATE TABLE notes"));
+press(dbTab("Console 1"));
+await sleep(200);
 await snap("14-db-sqlite");
 
 await connectDb("Shop via bastion (SSH)");

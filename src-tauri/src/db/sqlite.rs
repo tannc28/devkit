@@ -32,6 +32,11 @@ fn to_json(v: ValueRef<'_>) -> Value {
 }
 
 impl LiteConn {
+    #[cfg(test)]
+    pub fn memory() -> Self {
+        LiteConn { conn: Arc::new(Mutex::new(Connection::open_in_memory().unwrap())) }
+    }
+
     async fn with<T: Send + 'static>(&self, f: impl FnOnce(&mut Connection) -> AppResult<T> + Send + 'static) -> AppResult<T> {
         let c = self.conn.clone();
         tokio::task::spawn_blocking(move || f(&mut c.lock().unwrap())).await.map_err(|e| AppError::msg(e.to_string()))?

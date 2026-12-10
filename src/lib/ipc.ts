@@ -178,11 +178,52 @@ export interface RowEdit {
   key: [string, DbValue][];
   values: [string, DbValue][];
 }
+export type DbObjectKind = "table" | "view" | "matview" | "function" | "procedure" | "sequence";
+export interface DbObject {
+  name: string;
+  kind: DbObjectKind;
+  detail: string;
+  /** What `ddl` needs to find the object again (PostgreSQL routine oid). */
+  ident: string;
+}
+export interface ForeignKey {
+  name: string;
+  table: string;
+  columns: string[];
+  refSchema: string;
+  refTable: string;
+  refColumns: string[];
+}
+export interface TableDetails {
+  columns: { name: string; dataType: string; nullable: boolean; default: string | null; pk: boolean }[];
+  indexes: { name: string; columns: string; unique: boolean; primary: boolean; definition: string }[];
+  foreignKeys: ForeignKey[];
+  triggers: { name: string; timing: string; event: string; definition: string }[];
+}
+export interface ExplainOutput {
+  format: "json" | "rows";
+  statement: string;
+  raw: string;
+  rows: DbValue[][];
+}
+export interface TxState {
+  manual: boolean;
+  inTx: boolean;
+}
 export const db = {
+  databases: (id: string) => invoke<string[]>("db_databases", { id }),
+  objects: (id: string, schema: string) => invoke<DbObject[]>("db_objects", { id, schema }),
+  tableDetails: (id: string, schema: string, table: string) => invoke<TableDetails>("db_table_details", { id, schema, table }),
+  foreignKeys: (id: string, schema: string) => invoke<ForeignKey[]>("db_foreign_keys", { id, schema }),
+  ddl: (id: string, schema: string, name: string, kind: DbObjectKind, ident?: string) => invoke<string>("db_ddl", { id, schema, name, kind, ident: ident || null }),
+  explain: (id: string, sql: string) => invoke<ExplainOutput>("db_explain", { id, sql }),
+  tablePage: (id: string, p: { schema: string | null; table: string; filter: string; order: string; limit: number; offset: number }) => invoke<{ result: ResultSet; total: number; sql: string }>("db_table_page", { id, ...p }),
+  setTxMode: (id: string, manual: boolean) => invoke<TxState>("db_set_tx_mode", { id, manual }),
+  endTx: (id: string, commit: boolean) => invoke<TxState>("db_end_tx", { id, commit }),
   connect: (id: string, config: DbConfigWire) => invoke<{ serverVersion: string; viaSsh: string | null }>("db_connect", { id, config }),
   disconnect: (id: string) => invoke<void>("db_disconnect", { id }),
   schema: (id: string) => invoke<DbSchema>("db_schema", { id }),
-  query: (id: string, sql: string, limit?: number) => invoke<{ results: ResultSet[]; elapsedMs: number }>("db_query", { id, sql, limit }),
+  query: (id: string, sql: string, limit?: number) => invoke<{ results: ResultSet[]; elapsedMs: number; inTx: boolean }>("db_query", { id, sql, limit }),
   cancel: (id: string) => invoke<void>("db_cancel", { id }),
   applyEdits: (id: string, edits: RowEdit[], dryRun: boolean) => invoke<{ statements: string[]; applied: boolean }>("db_apply_edits", { id, edits, dryRun }),
 };

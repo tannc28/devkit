@@ -12,7 +12,7 @@ pub enum AppError {
     Json(#[from] serde_json::Error),
     #[error("Invalid URL: {0}")]
     Url(#[from] url::ParseError),
-    #[error("PostgreSQL: {0}")]
+    #[error("PostgreSQL: {}", pg_text(.0))]
     Postgres(#[from] tokio_postgres::Error),
     #[error("MySQL: {0}")]
     Mysql(#[from] mysql_async::Error),
@@ -51,3 +51,23 @@ impl Serialize for AppError {
 }
 
 pub type AppResult<T> = Result<T, AppError>;
+
+/// tokio-postgres prints only "db error"; the server's message, detail and hint live on the DbError.
+fn pg_text(e: &tokio_postgres::Error) -> String {
+    match e.as_db_error() {
+        Some(d) => {
+            let mut s = format!("{}: {}", d.severity(), d.message());
+            if let Some(x) = d.detail() {
+                s.push_str(&format!("\nDETAIL: {x}"));
+            }
+            if let Some(x) = d.hint() {
+                s.push_str(&format!("\nHINT: {x}"));
+            }
+            s
+        }
+        None => match std::error::Error::source(e) {
+            Some(src) => format!("{e}: {src}"),
+            None => e.to_string(),
+        },
+    }
+}

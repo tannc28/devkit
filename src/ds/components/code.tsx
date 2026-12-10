@@ -1,9 +1,9 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type MutableRefObject } from "react";
 import { EditorState, Compartment, type Extension } from "@codemirror/state";
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, placeholder as cmPlaceholder, MatchDecorator, ViewPlugin, Decoration, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { syntaxHighlighting, HighlightStyle, bracketMatching, foldGutter, indentOnInput, foldKeymap } from "@codemirror/language";
-import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
+import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, completeFromList } from "@codemirror/autocomplete";
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import { json } from "@codemirror/lang-json";
@@ -20,6 +20,8 @@ export interface SqlOptions {
   dialect?: "postgres" | "mysql" | "sqlite";
   schema?: SQLNamespace;
   defaultSchema?: string;
+  /** Function names offered by autocomplete (built-ins and the schema's routines). */
+  functions?: string[];
 }
 
 /** Theme built only from CSS variables, so light/dark switch without rebuilding editors. */
@@ -72,7 +74,10 @@ function langExt(lang: CodeLang, sqlOpts?: SqlOptions): Extension {
       return json();
     case "sql": {
       const dialect = sqlOpts?.dialect === "mysql" ? MySQL : sqlOpts?.dialect === "sqlite" ? SQLite : PostgreSQL;
-      return sql({ dialect, schema: sqlOpts?.schema, defaultSchema: sqlOpts?.defaultSchema, upperCaseKeywords: true });
+      const support = sql({ dialect, schema: sqlOpts?.schema, defaultSchema: sqlOpts?.defaultSchema, upperCaseKeywords: true });
+      if (!sqlOpts?.functions?.length) return support;
+      const fns = completeFromList([...new Set(sqlOpts.functions)].map((f) => ({ label: f, type: "function", apply: `${f}(`, boost: -1 })));
+      return [support, support.language.data.of({ autocomplete: fns })];
     }
     case "javascript":
     case "graphql":
@@ -98,24 +103,41 @@ export interface CodeEditorProps {
   sql?: SqlOptions;
   /** Extra key bindings, e.g. Mod-Enter to run. */
   onRun?: (selectionOrAll: string) => void;
+  /** Replaces `onRun` for Mod-Enter with the raw document and selection, so the caller can pick the statement under the cursor. */
+  onRunAt?: (doc: string, from: number, to: number) => void;
+  /** Mod-Shift-Enter. */
+  onRunAll?: (doc: string) => void;
+  /** Gives the caller the editor (cursor, selection) for toolbar actions. */
+  viewRef?: MutableRefObject<EditorView | null>;
   flat?: boolean;
   minimal?: boolean;
   ariaLabel?: string;
 }
 
-export function CodeEditor({ value, onChange, language = "text", readOnly, placeholder, lineNumbers: showLines = true, sql: sqlOpts, onRun, flat, minimal, ariaLabel }: CodeEditorProps) {
+export function CodeEditor({ value, onChange, language = "text", readOnly, placeholder, lineNumbers: showLines = true, sql: sqlOpts, onRun, onRunAt, onRunAll, viewRef, flat, minimal, ariaLabel }: CodeEditorProps) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const langComp = useRef(new Compartment());
   const roComp = useRef(new Compartment());
-  const cbs = useRef({ onChange, onRun });
-  cbs.current = { onChange, onRun };
+  const cbs = useRef({ onChange, onRun, onRunAt, onRunAll });
+  cbs.current = { onChange, onRun, onRunAt, onRunAll };
 
   useEffect(() => {
     const runKey = keymap.of([
       {
+        key: "Mod-Shift-Enter",
+        run: (v) => {
+          cbs.current.onRunAll?.(v.state.doc.toString());
+          return !!cbs.current.onRunAll;
+        },
+      },
+      {
         key: "Mod-Enter",
         run: (v) => {
+          if (cbs.current.onRunAt) {
+            cbs.current.onRunAt(v.state.doc.toString(), v.state.selection.main.from, v.state.selection.main.to);
+            return true;
+          }
           const sel = v.state.sliceDoc(v.state.selection.main.from, v.state.selection.main.to);
           cbs.current.onRun?.(sel.trim() ? sel : v.state.doc.toString());
           return !!cbs.current.onRun;
@@ -146,7 +168,11 @@ export function CodeEditor({ value, onChange, language = "text", readOnly, place
     if (showLines && !minimal) exts.push(lineNumbers(), foldGutter(), highlightActiveLineGutter(), highlightActiveLine());
     if (placeholder) exts.push(cmPlaceholder(placeholder));
     view.current = new EditorView({ state: EditorState.create({ doc: value, extensions: exts }), parent: host.current! });
-    return () => view.current?.destroy();
+    if (viewRef) viewRef.current = view.current;
+    return () => {
+      view.current?.destroy();
+      if (viewRef) viewRef.current = null;
+    };
     // The editor is created once; later prop changes are applied through compartments below.
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
