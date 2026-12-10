@@ -1,11 +1,15 @@
-//! Database connections: PostgreSQL, MySQL/MariaDB and SQLite behind one small interface,
-//! optionally reached through an SSH tunnel.
+//! Database connections: PostgreSQL, MySQL/MariaDB, SQLite, SQL Server and ClickHouse behind one small
+//! interface, optionally reached through an SSH tunnel.
+pub mod clickhouse;
 pub mod dialect;
 pub mod explorer;
+pub mod mssql;
 pub mod mysql;
 pub mod pg;
 pub mod sqlite;
 pub mod split;
+#[cfg(test)]
+mod live_tests;
 
 use crate::error::{AppError, AppResult};
 use crate::ssh::{SshConfig, Tunnel};
@@ -22,6 +26,21 @@ pub enum DbKind {
     Postgres,
     Mysql,
     Sqlite,
+    Mssql,
+    Clickhouse,
+}
+
+impl DbKind {
+    /// Port used when the config leaves it empty (ClickHouse: the HTTP interface, 8443 with TLS).
+    pub fn default_port(self, tls: bool) -> u16 {
+        match self {
+            DbKind::Postgres => 5432,
+            DbKind::Mysql => 3306,
+            DbKind::Mssql => 1433,
+            DbKind::Clickhouse => if tls { 8443 } else { 8123 },
+            DbKind::Sqlite => 0,
+        }
+    }
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -37,7 +56,11 @@ pub struct DbConfig {
     /// SQLite file path.
     pub path: Option<String>,
     /// "disable" (default), "require" (TLS without verification) or "verify-full".
+    /// SQL Server: anything but "disable" encrypts the whole session; see `trust_server_cert`.
     pub ssl: Option<String>,
+    /// SQL Server: accept the server certificate without validating it (TrustServerCertificate=true).
+    #[serde(default)]
+    pub trust_server_cert: bool,
     pub ssh: Option<SshConfig>,
     /// Session is read-only (for shared environments): writes fail on the server, row edits are refused.
     #[serde(default)]
@@ -148,6 +171,9 @@ pub enum Conn {
     Pg(pg::PgConn),
     My(mysql::MyConn),
     Lite(sqlite::LiteConn),
+    // Boxed: the TDS client is several times larger than the other connections.
+    Ms(Box<mssql::MsConn>),
+    Ch(clickhouse::ChConn),
 }
 
 pub struct Entry {
@@ -184,7 +210,7 @@ pub async fn db_connect(state: tauri::State<'_, DbState>, id: String, config: Db
     let mut via = None;
     if let (Some(ssh), true) = (config.ssh.clone(), config.kind != DbKind::Sqlite) {
         let target_host = config.host.clone().unwrap_or_else(|| "127.0.0.1".into());
-        let target_port = config.port.unwrap_or(if config.kind == DbKind::Postgres { 5432 } else { 3306 });
+        let target_port = config.port.unwrap_or(config.kind.default_port(config.ssl.as_deref().is_some_and(|m| m != "disable")));
         let t = crate::ssh::open(&ssh, target_host, target_port).await?;
         via = Some(format!("{}@{}:{} (host key {}{})", ssh.user, ssh.host, ssh.port.unwrap_or(22), t.fingerprint, if t.known { "" } else { ", not in known_hosts" }));
         cfg.host = Some("127.0.0.1".into());
@@ -207,6 +233,16 @@ pub async fn db_connect(state: tauri::State<'_, DbState>, id: String, config: Db
             let v = c.version().await?;
             (Conn::Lite(c), v)
         }
+        DbKind::Mssql => {
+            let c = mssql::connect(&cfg).await?;
+            let v = c.version().await?;
+            (Conn::Ms(Box::new(c)), v)
+        }
+        DbKind::Clickhouse => {
+            let c = clickhouse::connect(&cfg).await?;
+            let v = c.version().await?;
+            (Conn::Ch(c), v)
+        }
     };
     let entry = Arc::new(Entry::new(conn, cfg.kind, cfg.read_only, tunnel));
     state.conns.lock().unwrap().insert(id, entry);
@@ -225,6 +261,8 @@ pub async fn db_schema(state: tauri::State<'_, DbState>, id: String) -> AppResul
         Conn::Pg(c) => c.schema().await,
         Conn::My(c) => c.schema().await,
         Conn::Lite(c) => c.schema().await,
+        Conn::Ms(c) => c.schema().await,
+        Conn::Ch(c) => c.schema().await,
     }
 }
 
@@ -232,14 +270,17 @@ pub async fn db_schema(state: tauri::State<'_, DbState>, id: String) -> AppResul
 pub async fn db_query(state: tauri::State<'_, DbState>, id: String, sql: String, limit: Option<usize>) -> AppResult<QueryOutput> {
     let e = state.get(&id)?;
     let limit = limit.unwrap_or(1000).clamp(1, 1_000_000);
-    if e.read_only && dialect::lifts_read_only(&sql) {
-        return Err(AppError::msg("this connection is read-only: statements that switch the session to read-write are refused"));
+    let d = dialect::dialect(e.kind);
+    if e.read_only
+        && let Some(why) = d.read_only_violation(&sql)
+    {
+        return Err(AppError::msg(format!("this connection is read-only: {why}")));
     }
     let t = Instant::now();
     if e.manual.load(Ordering::SeqCst) && !e.in_tx.load(Ordering::SeqCst) {
-        // MySQL opens the transaction itself (autocommit=0); the others need an explicit BEGIN.
-        if e.kind != DbKind::Mysql {
-            explorer::run(&e, "BEGIN", 1).await?;
+        // MySQL (autocommit=0) and SQL Server (IMPLICIT_TRANSACTIONS ON) open the transaction themselves.
+        if let Some(begin) = d.begin() {
+            explorer::run(&e, begin, 1).await?;
         }
         e.in_tx.store(true, Ordering::SeqCst);
     }
@@ -273,8 +314,12 @@ pub async fn db_set_tx_mode(state: tauri::State<'_, DbState>, id: String, manual
     if !manual && e.in_tx.load(Ordering::SeqCst) {
         return Err(AppError::msg("a transaction is open: commit or roll it back first"));
     }
-    if e.kind == DbKind::Mysql {
-        explorer::run(&e, if manual { "SET autocommit = 0" } else { "SET autocommit = 1" }, 1).await?;
+    let d = dialect::dialect(e.kind);
+    if manual && !d.transactions() {
+        return Err(AppError::msg("this engine has no transactions: every statement takes effect at once"));
+    }
+    if let Some(sql) = d.tx_mode(manual) {
+        explorer::run(&e, sql, 1).await?;
     }
     e.manual.store(manual, Ordering::SeqCst);
     Ok(tx_state(&e))
@@ -284,7 +329,7 @@ pub async fn db_set_tx_mode(state: tauri::State<'_, DbState>, id: String, manual
 #[tauri::command]
 pub async fn db_end_tx(state: tauri::State<'_, DbState>, id: String, commit: bool) -> AppResult<TxState> {
     let e = state.get(&id)?;
-    explorer::run(&e, if commit { "COMMIT" } else { "ROLLBACK" }, 1).await?;
+    explorer::run(&e, dialect::dialect(e.kind).end_tx(commit), 1).await?;
     e.in_tx.store(false, Ordering::SeqCst);
     Ok(tx_state(&e))
 }
@@ -318,6 +363,8 @@ pub struct RowEdit {
 pub fn quote_ident(kind: DbKind, s: &str) -> String {
     match kind {
         DbKind::Mysql => format!("`{}`", s.replace('`', "``")),
+        DbKind::Mssql => format!("[{}]", s.replace(']', "]]")),
+        DbKind::Clickhouse => format!("`{}`", s.replace('\\', "\\\\").replace('`', "\\`")),
         _ => format!("\"{}\"", s.replace('"', "\"\"")),
     }
 }
@@ -326,17 +373,19 @@ pub fn literal(kind: DbKind, v: &Value) -> String {
     match v {
         Value::Null => "NULL".into(),
         Value::Bool(b) => match kind {
-            DbKind::Sqlite => if *b { "1" } else { "0" }.into(),
+            DbKind::Sqlite | DbKind::Mssql => if *b { "1" } else { "0" }.into(),
             _ => if *b { "TRUE" } else { "FALSE" }.into(),
         },
         Value::Number(n) => n.to_string(),
         Value::String(s) => {
-            let mut esc = s.replace('\'', "''");
-            if kind == DbKind::Mysql {
+            match kind {
                 // MySQL treats backslash as an escape character in string literals by default.
-                esc = s.replace('\\', "\\\\").replace('\'', "''");
+                DbKind::Mysql => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "''")),
+                DbKind::Clickhouse => format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'")),
+                // N'…': without the prefix SQL Server converts the text to the database code page.
+                DbKind::Mssql => format!("N'{}'", s.replace('\'', "''")),
+                _ => format!("'{}'", s.replace('\'', "''")),
             }
-            format!("'{esc}'")
         }
         other => format!("'{}'", other.to_string().replace('\'', "''")),
     }
@@ -394,6 +443,9 @@ pub async fn db_apply_edits(state: tauri::State<'_, DbState>, id: String, edits:
     if e.read_only {
         return Err(AppError::msg("this connection is read-only"));
     }
+    if e.kind == DbKind::Clickhouse {
+        return Err(AppError::msg("ClickHouse tables are read-only here: there are no transactions, and changes are ALTER TABLE … UPDATE/DELETE mutations"));
+    }
     if e.in_tx.load(Ordering::SeqCst) {
         return Err(AppError::msg("a manual transaction is open: commit or roll it back before applying row edits"));
     }
@@ -401,6 +453,8 @@ pub async fn db_apply_edits(state: tauri::State<'_, DbState>, id: String, edits:
         Conn::Pg(c) => c.run_in_tx(&statements).await?,
         Conn::My(c) => c.run_in_tx(&statements).await?,
         Conn::Lite(c) => c.run_in_tx(&statements).await?,
+        Conn::Ms(c) => c.run_in_tx(&statements).await?,
+        Conn::Ch(_) => unreachable!("refused above"),
     }
     Ok(EditOutcome { statements, applied: true })
 }
@@ -447,6 +501,16 @@ mod tests {
         assert_eq!(edit_sql(DbKind::Postgres, &e).unwrap(), r#"UPDATE "public"."user""s" SET "name" = 'O''Brien', "note" = NULL WHERE "id" = 7"#);
         let m = RowEdit { schema: Some("app".into()), table: "t".into(), values: vec![("p".into(), json!("a\\b'c"))], ..e.clone() };
         assert_eq!(edit_sql(DbKind::Mysql, &m).unwrap(), r#"UPDATE `app`.`t` SET `p` = 'a\\b''c' WHERE `id` = 7"#);
+    }
+
+    #[test]
+    fn edit_sql_for_mssql_and_clickhouse() {
+        let e = RowEdit { op: "update".into(), schema: Some("dbo".into()), table: "or]ders".into(), key: vec![("id".into(), json!(7))], values: vec![("note".into(), json!("Phở 'bò'")), ("paid".into(), json!(true))] };
+        assert_eq!(edit_sql(DbKind::Mssql, &e).unwrap(), "UPDATE [dbo].[or]]ders] SET [note] = N'Phở ''bò''', [paid] = 1 WHERE [id] = 7");
+        assert_eq!(quote_ident(DbKind::Clickhouse, "a`b\\c"), "`a\\`b\\\\c`");
+        assert_eq!(literal(DbKind::Clickhouse, &json!("it's a\\b")), "'it\\'s a\\\\b'");
+        assert_eq!(DbKind::Clickhouse.default_port(true), 8443);
+        assert_eq!(DbKind::Mssql.default_port(false), 1433);
     }
 
     #[test]

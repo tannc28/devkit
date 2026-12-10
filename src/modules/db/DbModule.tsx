@@ -7,7 +7,7 @@ import { db, errorText, secrets, type DbObject, type DbObjectKind, type DbSchema
 import { useSettings } from "../../lib/settings";
 import { loadWorkspaceConnections, mergeConnections } from "../../lib/connections";
 import { flashStatus, useModuleStatus } from "../../lib/status";
-import { ConnectionDialog, connStore, newConn, type SavedConn } from "./ConnectionDialog";
+import { ConnectionDialog, connStore, KIND_BADGE, newConn, type SavedConn } from "./ConnectionDialog";
 import { Console, emptyRun, type ConsoleRun } from "./Console";
 import { SchemaExplorer, type ObjectRef } from "./SchemaExplorer";
 import { TableEditor } from "./TableEditor";
@@ -303,7 +303,7 @@ export default function DbModule() {
                 <button className="dk-tree-row" aria-selected={c.id === activeId} style={{ border: 0, width: "100%", background: c.id === activeId ? undefined : "transparent" }} onClick={() => setActiveId(c.id)} onDoubleClick={() => !connected[c.id] && connect(c)} data-conn={c.name}>
                   <StatusDot tone={connected[c.id] ? "success" : "neutral"} />
                   <span className="dk-tree-label">{c.name}</span>
-                  <span className="dk-tree-meta">{connecting === c.id ? <Spinner /> : <Badge>{c.config.kind === "postgres" ? "PG" : c.config.kind === "mysql" ? "MY" : "LITE"}</Badge>}</span>
+                  <span className="dk-tree-meta">{connecting === c.id ? <Spinner /> : <Badge>{KIND_BADGE[c.config.kind]}</Badge>}</span>
                 </button>
               </ContextMenu>
             ))}
@@ -320,7 +320,7 @@ export default function DbModule() {
             objects={connObjects ?? {}}
             loadObjects={(s) => loadObjects(activeId, s)}
             databases={databases[activeId] ?? []}
-            currentDb={dbOverride[activeId] ?? active?.config.database ?? (kind === "postgres" ? "postgres" : null)}
+            currentDb={dbOverride[activeId] ?? (active?.config.database || ({ postgres: "postgres", mssql: "master", clickhouse: "default" } as Record<string, string>)[kind] || null)}
             onSwitchDb={switchDb}
             onRefresh={refreshSchema}
             onOpenData={(o, pk) => openTab(activeId, { type: "table", id: `${activeId}:t:${o.schema}.${o.name}`, schema: o.schema, table: o.name, pk })}
@@ -410,7 +410,12 @@ export default function DbModule() {
             <span className="dk-toolbar-title" style={{ whiteSpace: "nowrap", flex: "none" }}>{active.name}</span>
             {isConnected ? <Badge tone="success">connected</Badge> : <Badge>offline</Badge>}
             <Toggle checked={readOnly} onChange={(on) => setReadOnly(active, on)} label={<span className="small" style={{ whiteSpace: "nowrap" }}>Read-only</span>} />
-            {isConnected && (
+            {isConnected && kind === "clickhouse" && (
+              <Badge title="ClickHouse has no transactions: every statement takes effect at once.">
+                <span data-testid="db-no-tx">no transactions</span>
+              </Badge>
+            )}
+            {isConnected && kind !== "clickhouse" && (
               <span data-testid="db-tx-mode" title="Auto-commit: every statement commits. Manual: changes stay in one transaction until Commit or Roll back.">
                 <Segmented
                   size="sm"

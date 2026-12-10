@@ -51,6 +51,8 @@ if (!sessionStorage.getItem("e2e-seeded")) {
   // Keychain secrets used by the scenario (removed at the end).
   await e2e.invoke("secret_set", { name: "e2e/pg-password", value: "devkit" });
   await e2e.invoke("secret_set", { name: "e2e/mysql-password", value: "devkit" });
+  await e2e.invoke("secret_set", { name: "e2e/mssql-password", value: "Devkit-Passw0rd" });
+  await e2e.invoke("secret_set", { name: "e2e/clickhouse-password", value: "devkit" });
   await e2e.invoke("secret_set", { name: "e2e/ssh-password", value: "devkit" });
   await e2e.invoke("secret_set", { name: "e2e/redis-password", value: "devkit" });
   await e2e.invoke("secret_set", { name: "e2e/api-key", value: "k-12345-from-keychain" });
@@ -85,7 +87,13 @@ if (!sessionStorage.getItem("e2e-seeded")) {
   const my = { id: "my", name: "Shop (MySQL)", config: { kind: "mysql", host: "127.0.0.1", port: 53306, user: "root", passwordSecret: "e2e/mysql-password", database: "shop", ssl: "disable", ssh: null } };
   const lite = { id: "lite", name: "Local file (SQLite)", config: { kind: "sqlite", path: `${E2E_TMP}/app.db` } };
   const viaSsh = { id: "pgssh", name: "Shop via bastion (SSH)", config: { kind: "postgres", host: "devkit-test-pg", port: 5432, user: "postgres", passwordSecret: "e2e/pg-password", database: "shop", ssl: "disable", ssh: { host: "127.0.0.1", port: 52222, user: "devkit", auth: "password", passwordSecret: "e2e/ssh-password" } } };
-  localStorage.setItem("devkit.db.connections", JSON.stringify([pg, my, lite, viaSsh]));
+  const ms = { id: "ms", name: "Billing (SQL Server)", config: { kind: "mssql", host: "127.0.0.1", port: 51433, user: "sa", passwordSecret: "e2e/mssql-password", database: "billing", ssl: "disable", ssh: null } };
+  const ch = { id: "ch", name: "Events (ClickHouse)", config: { kind: "clickhouse", host: "127.0.0.1", port: 58123, user: "default", passwordSecret: "e2e/clickhouse-password", database: "shop", ssl: "disable", ssh: null } };
+  localStorage.setItem("devkit.db.connections", JSON.stringify([pg, my, lite, viaSsh, ms, ch]));
+  // SQL Server starts with only system databases: create the one the console seeds, through the app's backend.
+  await e2e.invoke("db_connect", { id: "ms-seed", config: { ...ms.config, database: "master" } });
+  await e2e.invoke("db_query", { id: "ms-seed", sql: "IF DB_ID('billing') IS NULL CREATE DATABASE billing" });
+  await e2e.invoke("db_disconnect", { id: "ms-seed" });
   const seedPg = `DROP TABLE IF EXISTS order_items, orders, customers;
 CREATE TABLE customers (id serial PRIMARY KEY, name text NOT NULL, email text UNIQUE, tier text DEFAULT 'free', created_at timestamptz DEFAULT now());
 CREATE TABLE orders (id bigserial PRIMARY KEY, customer_id int REFERENCES customers(id), total numeric(10,2), status text, placed_at timestamptz DEFAULT now());
@@ -100,7 +108,18 @@ SELECT * FROM products ORDER BY price DESC;`;
 DELETE FROM notes;
 INSERT INTO notes (title, body, pinned) VALUES ('Groceries','rau muống, cá, trứng',1),('Ideas','dark mode for the hash tool',0),('Deploy','tag v0.1.0',0);
 SELECT * FROM notes;`;
-  localStorage.setItem("devkit.db.sql", JSON.stringify({ pg: seedPg, my: seedMy, lite: seedLite, pgssh: "SELECT inet_server_addr() AS server_ip, current_user, version();" }));
+  const seedMs = `DROP TABLE IF EXISTS dbo.invoices; DROP TABLE IF EXISTS dbo.vendors;
+CREATE TABLE dbo.vendors (id int IDENTITY CONSTRAINT pk_vendors PRIMARY KEY, name nvarchar(80) NOT NULL, country char(2));
+CREATE TABLE dbo.invoices (id int IDENTITY CONSTRAINT pk_invoices PRIMARY KEY, vendor_id int NOT NULL CONSTRAINT fk_invoices_vendors REFERENCES dbo.vendors(id), amount decimal(10,2) NOT NULL, status nvarchar(20) CONSTRAINT df_invoices_status DEFAULT N'open', issued_at datetime2(0) DEFAULT sysutcdatetime());
+CREATE INDEX ix_invoices_status ON dbo.invoices(status);
+INSERT INTO dbo.vendors (name, country) VALUES (N'Contoso', 'US'), (N'Fabrikam', 'DE'), (N'Công ty Hoa Sen', 'VN');
+INSERT INTO dbo.invoices (vendor_id, amount, status) SELECT 1 + n % 3, (n % 97) * 10.5, CASE n % 3 WHEN 0 THEN N'open' WHEN 1 THEN N'paid' ELSE N'void' END FROM (SELECT TOP 1200 ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b) x;
+SELECT v.name, count(*) AS invoices, sum(i.amount) AS total FROM dbo.invoices i JOIN dbo.vendors v ON v.id = i.vendor_id GROUP BY v.name ORDER BY total DESC;`;
+  const seedCh = `DROP TABLE IF EXISTS events;
+CREATE TABLE events (id UInt64, kind LowCardinality(String), user String, amount Decimal(10, 2), at DateTime, INDEX ix_kind kind TYPE set(10) GRANULARITY 4) ENGINE = MergeTree ORDER BY (kind, id);
+INSERT INTO events SELECT number, ['view', 'cart', 'buy'][number % 3 + 1], concat('u', toString(number % 50)), number % 100 / 4, toDateTime('2026-01-01 00:00:00') + number * 60 FROM numbers(3000);
+SELECT kind, count() AS n, sum(amount) AS revenue FROM events GROUP BY kind ORDER BY kind;`;
+  localStorage.setItem("devkit.db.sql", JSON.stringify({ pg: seedPg, my: seedMy, lite: seedLite, pgssh: "SELECT inet_server_addr() AS server_ip, current_user, version();", ms: seedMs, ch: seedCh }));
   localStorage.setItem("devkit.redis.connections", JSON.stringify([{ id: "r1", name: "Local Redis", config: { host: "127.0.0.1", port: 56379, db: 0, passwordSecret: "e2e/redis-password" } }]));
   localStorage.setItem("devkit.kafka.connections", JSON.stringify([{ id: "k1", name: "Local Kafka", config: { bootstrap: "127.0.0.1:59092" } }]));
   localStorage.setItem("devkit.mqtt.connections", JSON.stringify([{ id: "m1", name: "Local Mosquitto", config: { host: "127.0.0.1", port: 51883, username: "devkit", passwordSecret: "e2e/mqtt-password" } }]));
@@ -398,6 +417,7 @@ await waitFor(() => !$('[data-testid="db-apply"]'), "dialog closed");
 await sleep(800);
 const verify = await e2e.invoke("db_query", { id: "pg", sql: "select status from orders where id = 1", limit: 1 });
 await check(`db/postgres: row edit committed (status ${before} → ${verify.results[0].rows[0][0]})`, verify.results[0].rows[0][0] === "refunded");
+await check("db/table: success flashes in the status bar, no toast over the footer buttons", !byText(".dk-toast", "Applied") && ($('[data-testid="status-flash"]')?.textContent ?? "").includes("Applied 1 change"));
 
 /* ---------- Database: explorer, DDL, table editor, explain, transactions, export, ER ---------- */
 const dbTree = () => $('[data-testid="db-tree"]', dbv);
@@ -539,6 +559,147 @@ await runSql();
 await check("db/ssh-tunnel: query through bastion succeeds", $('[data-testid="db-result-meta"]', dbv)?.textContent.includes("1"));
 await check("db/ssh-tunnel: SSH badge shown", !!byText(".dk-badge", "SSH", dbv));
 await snap("15-db-ssh-tunnel");
+
+/* ---------- Database: SQL Server ---------- */
+// Connection dialog: the five engines, SQL Server's TLS choice and its "trust server certificate" switch.
+press($('button[aria-label="New connection"]', dbv));
+const dlg = await waitFor(() => $(".dk-dialog"), "connection dialog");
+radio(dlg, "SQL Server").click();
+await waitFor(() => $('input[aria-label="Port"]', dlg).value === "1433", "mssql defaults");
+$('[role="combobox"][aria-label="TLS mode"]', dlg).click();
+(await waitFor(() => byText("[cmdk-item]", "Encrypt"), "Encrypt option")).click();
+await waitFor(() => byText("label, span", "Trust server certificate", dlg), "trust toggle");
+await check(`db/dialog: SQL Server defaults (port 1433, user ${$('input[aria-label="User"]', dlg).value}) with TLS and a trust-certificate switch`, $('input[aria-label="User"]', dlg).value === "sa" && $$('[role="radio"]', dlg).length >= 5);
+await snap("66-db-connection-dialog-mssql");
+radio(dlg, "ClickHouse").click();
+// TLS is still on from SQL Server, so ClickHouse starts on its HTTPS port and moves to 8123 when TLS goes off.
+await waitFor(() => $('input[aria-label="Port"]', dlg).value === "8443", "clickhouse https port");
+$('[role="combobox"][aria-label="TLS mode"]', dlg).click();
+(await waitFor(() => byText("[cmdk-item]", "Off"), "TLS off option")).click();
+await waitFor(() => $('input[aria-label="Port"]', dlg).value === "8123", "clickhouse http port");
+await check("db/dialog: ClickHouse port follows TLS (8443 with TLS, 8123 without)", $('input[aria-label="User"]', dlg).value === "default");
+key(document.activeElement, "Escape");
+await waitFor(() => !$(".dk-dialog"), "dialog closed");
+const pageLabelNow = () => $('[data-testid="db-page-label"]', dbv)?.textContent ?? "";
+await connectDb("Billing (SQL Server)");
+await runSql();
+await check("db/mssql: seed script ran and the vendor totals show 3 rows", $('[data-testid="db-result-meta"]', dbv).textContent.includes("3") && $$(".dk-grid-row", dbv).length === 3);
+await check("db/mssql: N'' text round-trips (Công ty Hoa Sen)", $$(".dk-grid-cell", dbv).some((c) => c.textContent === "Công ty Hoa Sen"));
+await snap("56-db-mssql-query");
+press(await waitFor(() => treeRow("invoices"), "invoices in tree"));
+press(await waitFor(() => treeRow("Indexes"), "mssql indexes folder"));
+press(await waitFor(() => treeRow("Foreign keys"), "mssql foreign keys folder"));
+await waitFor(() => treeRow("ix_invoices_status") && treeRow("fk_invoices_vendors"), "mssql index and foreign key rows");
+await check("db/mssql: explorer lists pk_invoices, ix_invoices_status and the foreign key to vendors", !!treeRow("pk_invoices") && treeRow("fk_invoices_vendors").textContent.includes("→ vendors(id)"));
+await snap("57-db-mssql-explorer");
+await menuPick(treeRow("invoices"), "Show DDL");
+const msDdl = await waitFor(() => $('[data-testid="db-ddl"] .cm-content', dbv)?.textContent.includes("invoices") && $('[data-testid="db-ddl"] .cm-content', dbv).textContent, "mssql DDL");
+await check("db/mssql: Show DDL builds CREATE TABLE with identity, keys and the index", msDdl.includes("CREATE TABLE [dbo].[invoices]") && msDdl.includes("IDENTITY(1,1)") && msDdl.includes("PRIMARY KEY CLUSTERED ([id])") && msDdl.includes("REFERENCES [dbo].[vendors] ([id])") && msDdl.includes("CREATE NONCLUSTERED INDEX [ix_invoices_status]"));
+await snap("58-db-mssql-ddl");
+dbl(treeRow("invoices"));
+await waitFor(() => byText(".dk-badge", "editable", dbv) && pageLabelNow() === "1–500 of 1,200", "mssql table editor");
+press($('[data-testid="db-page-next"]', dbv));
+await waitFor(() => pageLabelNow().startsWith("501–1,000"), "mssql page 2");
+await check("db/mssql: table editor pages with OFFSET … FETCH (501 on page 2)", $$(".dk-grid-row", dbv)[0]?.querySelector(".dk-grid-rownum")?.textContent === "501");
+press($('[data-testid="db-page-prev"]', dbv));
+await waitFor(() => pageLabelNow().startsWith("1–500"), "mssql page 1");
+{
+  const cell = await waitFor(() => $$(".dk-grid-row", dbv).find((r) => r.querySelector(".dk-grid-rownum")?.textContent === "1")?.querySelectorAll(".dk-grid-cell")[3], "mssql status cell");
+  dbl(cell);
+  const ed2 = await waitFor(() => $(".dk-grid-editor", dbv), "mssql cell editor");
+  setInput(ed2, "disputed");
+  key(ed2, "Enter");
+  press(await waitFor(() => $('[data-testid="db-review"]', dbv), "mssql pending edit"));
+  const stmt = await waitFor(() => $('[data-testid="db-apply"]') && $(".dk-dialog .cm-content")?.textContent, "mssql confirm");
+  await check(`db/mssql: row edit SQL uses [brackets] and N'' (${stmt.slice(0, 80)})`, stmt.includes("UPDATE [dbo].[invoices] SET [status] = N'disputed' WHERE [id] = 1"));
+  await snap("59-db-mssql-edit-confirm");
+  press($('[data-testid="db-apply"]'));
+  await waitFor(() => !$('[data-testid="db-apply"]'), "mssql dialog closed");
+  await sleep(600);
+  const v = (await e2e.invoke("db_query", { id: "ms", sql: "SELECT status FROM dbo.invoices WHERE id = 1", limit: 1 })).results[0].rows[0][0];
+  await check(`db/mssql: row edit committed (status ${v})`, v === "disputed");
+}
+await snap("60-db-mssql-table-editor");
+press(dbTab("Console 1"));
+await waitFor(() => $(".cm-content", dbv), "mssql console");
+setConsoleSql("SELECT i.id, v.name FROM dbo.invoices i JOIN dbo.vendors v ON v.id = i.vendor_id WHERE i.status = N'paid';");
+press($('[data-testid="db-explain"]', dbv));
+await waitFor(() => $('[data-testid="db-explain-view"] [data-plan-node]', dbv), "mssql plan");
+{
+  const nodes = $$("[data-plan-node]", dbv).map((r) => r.dataset.planNode);
+  await check(`db/mssql: showplan XML becomes a tree (${nodes.slice(0, 4).join(" > ")})`, nodes.length >= 2 && nodes.some((n) => n.includes("invoices")) && /\d/.test($("[data-plan-node] td:nth-child(2)", dbv).textContent));
+  const after = (await e2e.invoke("db_query", { id: "ms", sql: "SELECT 41 + 1 AS answer" })).results[0].rows[0][0];
+  await check(`db/mssql: SHOWPLAN is off again after explain (SELECT returns ${after})`, after === 42);
+}
+await snap("61-db-mssql-explain");
+{
+  const cfgMs = { kind: "mssql", host: "127.0.0.1", port: 51433, user: "sa", passwordSecret: "e2e/mssql-password", database: "billing", ssl: "disable" };
+  await e2e.invoke("db_connect", { id: "ms-ro", config: { ...cfgMs, readOnly: true } });
+  const read = (await e2e.invoke("db_query", { id: "ms-ro", sql: "SELECT count(*) FROM dbo.vendors" })).results[0].rows[0][0];
+  const err = await e2e.invoke("db_query", { id: "ms-ro", sql: "UPDATE dbo.vendors SET name = N'x' WHERE id = 1" }).then(() => "ran", (e) => String(e));
+  const edit = await e2e.invoke("db_apply_edits", { id: "ms-ro", edits: [{ op: "delete", schema: "dbo", table: "vendors", key: [["id", 1]], values: [] }], dryRun: false }).then(() => "ran", (e) => String(e));
+  await check(`db/mssql: read-only reads (${read} vendors) but refuses writes (${err.slice(0, 70)})`, read === 3 && err.includes("read-only") && err.includes("UPDATE") && edit.includes("read-only"));
+  await e2e.invoke("db_disconnect", { id: "ms-ro" });
+  const ssh = { host: "127.0.0.1", port: 52222, user: "devkit", auth: "password", passwordSecret: "e2e/ssh-password" };
+  const info = await e2e.invoke("db_connect", { id: "ms-ssh", config: { ...cfgMs, host: "devkit-test-mssql", port: 1433, ssh } });
+  const n = (await e2e.invoke("db_query", { id: "ms-ssh", sql: "SELECT count(*) FROM dbo.invoices" })).results[0].rows[0][0];
+  await check(`db/mssql: SSH tunnel through the bastion (${n} invoices, ${info.serverVersion.slice(0, 40)})`, n === 1200 && !!info.viaSsh);
+  await e2e.invoke("db_disconnect", { id: "ms-ssh" });
+}
+
+/* ---------- Database: ClickHouse ---------- */
+await connectDb("Events (ClickHouse)");
+await runSql();
+await check("db/clickhouse: seed script ran, 3 event kinds", $('[data-testid="db-result-meta"]', dbv).textContent.includes("3") && $$(".dk-grid-row", dbv).length === 3);
+await check("db/clickhouse: no transaction switch, a 'no transactions' badge instead", !$('[data-testid="db-tx-mode"]', dbv) && !!$('[data-testid="db-no-tx"]', dbv));
+await snap("62-db-clickhouse-query");
+press(await waitFor(() => treeRow("events"), "events in tree"));
+press(await waitFor(() => treeRow("Indexes"), "clickhouse indexes folder"));
+await waitFor(() => treeRow("PRIMARY KEY") && treeRow("ix_kind"), "clickhouse primary key and skip index");
+await check("db/clickhouse: explorer shows the sorting key and the data-skipping index", !!treeRow("PRIMARY KEY") && !!treeRow("ix_kind"));
+await menuPick(treeRow("events"), "Show DDL");
+const chDdl = await waitFor(() => $('[data-testid="db-ddl"] .cm-content', dbv)?.textContent.includes("events") && $('[data-testid="db-ddl"] .cm-content', dbv).textContent, "clickhouse DDL");
+await check("db/clickhouse: Show DDL is SHOW CREATE TABLE (MergeTree, ORDER BY)", chDdl.includes("CREATE TABLE shop.events") && chDdl.includes("ENGINE = MergeTree") && chDdl.includes("ORDER BY (kind, id)"));
+await snap("63-db-clickhouse-ddl");
+dbl(treeRow("events"));
+await waitFor(() => $('[data-testid="db-engine-read-only"]', dbv) && pageLabelNow() === "1–500 of 3,000", "clickhouse table editor");
+press($('[data-testid="db-page-next"]', dbv));
+await waitFor(() => pageLabelNow().startsWith("501–1,000"), "clickhouse page 2");
+await check("db/clickhouse: table editor pages (501–1,000 of 3,000)", $$(".dk-grid-row", dbv)[0]?.querySelector(".dk-grid-rownum")?.textContent === "501");
+{
+  const c = $$(".dk-grid-row", dbv)[0].querySelectorAll(".dk-grid-cell")[1];
+  dbl(c);
+  await sleep(300);
+  const refused = await e2e.invoke("db_apply_edits", { id: "ch", edits: [{ op: "delete", schema: "shop", table: "events", key: [["id", 1]], values: [] }], dryRun: false }).then(() => "ran", (e) => String(e));
+  await check(`db/clickhouse: table editor is read-only (no editor, no Add row; backend: ${refused.slice(0, 50)})`, !$(".dk-grid-editor", dbv) && !$('[data-testid="db-add-row"]', dbv) && refused.includes("read-only"));
+}
+await snap("64-db-clickhouse-table-editor");
+press(dbTab("Console 1"));
+await waitFor(() => $(".cm-content", dbv), "clickhouse console");
+setConsoleSql("SELECT kind, count() FROM events WHERE kind = 'buy' GROUP BY kind");
+press($('[data-testid="db-explain"]', dbv));
+await waitFor(() => $('[data-testid="db-explain-view"] [data-plan-node]', dbv), "clickhouse plan");
+{
+  const nodes = $$("[data-plan-node]", dbv).map((r) => r.dataset.planNode);
+  await check(`db/clickhouse: EXPLAIN json plan tree (${nodes.join(" > ").slice(0, 90)})`, nodes.some((n) => n === "ReadFromMergeTree shop.events") && byText("[data-plan-node] td", "granules", dbv) !== undefined);
+}
+await snap("65-db-clickhouse-explain");
+{
+  const cfgCh = { kind: "clickhouse", host: "127.0.0.1", port: 58123, user: "default", passwordSecret: "e2e/clickhouse-password", database: "shop", ssl: "disable" };
+  await e2e.invoke("db_connect", { id: "ch-ro", config: { ...cfgCh, readOnly: true } });
+  const read = (await e2e.invoke("db_query", { id: "ch-ro", sql: "SELECT count() FROM events" })).results[0].rows[0][0];
+  const err = await e2e.invoke("db_query", { id: "ch-ro", sql: "INSERT INTO events (id) VALUES (1)" }).then(() => "ran", (e) => String(e));
+  const lift = await e2e.invoke("db_query", { id: "ch-ro", sql: "SET readonly = 0" }).then(() => "ran", (e) => String(e));
+  await check(`db/clickhouse: readonly=1 reads (${read}) but the server refuses writes and lifting it (${err.slice(0, 60)})`, read === 3000 && err.includes("readonly") && lift !== "ran");
+  await e2e.invoke("db_disconnect", { id: "ch-ro" });
+  const ssh = { host: "127.0.0.1", port: 52222, user: "devkit", auth: "password", passwordSecret: "e2e/ssh-password" };
+  const info = await e2e.invoke("db_connect", { id: "ch-ssh", config: { ...cfgCh, host: "devkit-test-clickhouse", port: 8123, ssh } });
+  const n = (await e2e.invoke("db_query", { id: "ch-ssh", sql: "SELECT count() FROM events" })).results[0].rows[0][0];
+  await check(`db/clickhouse: SSH tunnel through the bastion (${n} events, ${info.serverVersion})`, n === 3000 && !!info.viaSsh);
+  await e2e.invoke("db_disconnect", { id: "ch-ssh" });
+}
+press(dbTab("Console 1"));
+await sleep(200);
 
 /* ---------- Redis ---------- */
 go("redis");
@@ -827,7 +988,7 @@ await waitFor(() => resolvedUrl()?.textContent.includes("127.0.0.1:58080"), "res
 await check("api/env: switching back to local resolves the URL", !resolvedUrl().textContent.includes("missing"));
 
 /* ---------- cleanup ---------- */
-for (const n of ["e2e/pg-password", "e2e/mysql-password", "e2e/ssh-password", "e2e/redis-password", "e2e/api-key", "e2e/mqtt-password"]) await e2e.invoke("secret_delete", { name: n });
+for (const n of ["e2e/pg-password", "e2e/mysql-password", "e2e/mssql-password", "e2e/clickhouse-password", "e2e/ssh-password", "e2e/redis-password", "e2e/api-key", "e2e/mqtt-password"]) await e2e.invoke("secret_delete", { name: n });
 await check("keychain: e2e secrets removed", !(await e2e.invoke("secret_exists", { name: "e2e/api-key" })));
 await e2e.log(`DONE fails=${fails}`);
 await e2e.exit(fails ? 1 : 0);

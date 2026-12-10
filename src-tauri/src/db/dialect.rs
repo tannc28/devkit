@@ -1,8 +1,8 @@
 //! Engine-specific SQL for the database explorer, DDL, explain and table paging.
 //!
 //! Commands never build engine SQL themselves: they ask `dialect(kind)` for the statements and run them through
-//! the connection's ordinary query path. A new engine (SQL Server, ClickHouse, Oracle…) adds one `Dialect` impl;
-//! every query returns columns in the positional shape documented on each method.
+//! the connection's ordinary query path. A new engine adds one `Dialect` impl; every query returns columns in the
+//! positional shape documented on each method.
 use super::{literal, quote_ident, DbKind};
 use crate::error::{AppError, AppResult};
 use serde_json::Value;
@@ -37,8 +37,34 @@ pub trait Dialect: Sync {
     /// Rows: (name, timing, event, definition).
     fn triggers(&self, schema: &str, table: &str) -> String;
     fn ddl(&self, schema: &str, name: &str, kind: &str, ident: Option<&str>) -> AppResult<DdlPlan>;
-    /// (statement, format): "json" → one row holding a JSON document, "rows" → SQLite's (id, parent, notused, detail).
+    /// (statement, format): "json" / "xml" → rows whose first column, joined by newlines, is the plan document;
+    /// "rows" → SQLite's (id, parent, notused, detail).
     fn explain(&self, sql: &str) -> (String, &'static str);
+    /// Statement that must run after `explain` even when it failed (SQL Server switches SHOWPLAN off again).
+    fn explain_cleanup(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// False when the engine has no transactions (ClickHouse): manual mode and row edits are refused.
+    fn transactions(&self) -> bool {
+        true
+    }
+    /// Opens a transaction in manual mode before the first statement; `None` when the server opens it itself.
+    fn begin(&self) -> Option<&'static str> {
+        Some("BEGIN")
+    }
+    /// Session setting that switches auto-commit off (manual) or on.
+    fn tx_mode(&self, _manual: bool) -> Option<&'static str> {
+        None
+    }
+    fn end_tx(&self, commit: bool) -> &'static str {
+        if commit { "COMMIT" } else { "ROLLBACK" }
+    }
+    /// Why a read-only session must refuse this SQL, or `None`. The server enforces read-only where it can
+    /// (PostgreSQL, MySQL, SQLite, ClickHouse); this closes the doors around it.
+    fn read_only_violation(&self, sql: &str) -> Option<String> {
+        lifts_read_only(sql).then(|| "statements that switch the session to read-write are refused".to_string())
+    }
 
     /// One page of a table. `filter` and `order` are raw SQL fragments typed by the user; the trailing newline
     /// keeps a `--` comment in them from swallowing the rest of the statement.
@@ -68,6 +94,8 @@ pub fn dialect(kind: DbKind) -> &'static dyn Dialect {
         DbKind::Postgres => &Pg,
         DbKind::Mysql => &My,
         DbKind::Sqlite => &Lite,
+        DbKind::Mssql => &Ms,
+        DbKind::Clickhouse => &Ch,
     }
 }
 
@@ -79,6 +107,8 @@ pub fn strip_semicolon(sql: &str) -> &str {
 pub struct Pg;
 pub struct My;
 pub struct Lite;
+pub struct Ms;
+pub struct Ch;
 
 impl Dialect for Pg {
     fn kind(&self) -> DbKind {
@@ -270,6 +300,12 @@ impl Dialect for My {
     fn explain(&self, sql: &str) -> (String, &'static str) {
         (format!("EXPLAIN FORMAT=JSON {}", strip_semicolon(sql)), "json")
     }
+    fn begin(&self) -> Option<&'static str> {
+        None
+    }
+    fn tx_mode(&self, manual: bool) -> Option<&'static str> {
+        Some(if manual { "SET autocommit = 0" } else { "SET autocommit = 1" })
+    }
 }
 
 impl Dialect for Lite {
@@ -326,6 +362,313 @@ impl Dialect for Lite {
     }
 }
 
+/// `stuff((select <sep> + x … for xml path('')), 1, len(sep), '')`: string aggregation that also runs on SQL Server
+/// 2016 and older (STRING_AGG needs 2017).
+fn ms_agg(sep: &str, select: &str) -> String {
+    format!("stuff(({select} for xml path(''), type).value('.', 'nvarchar(max)'), 1, {}, '')", sep.len())
+}
+
+/// Declared type of `c` (sys.columns) joined to `t` (sys.types), e.g. nvarchar(120), decimal(10,2), varchar(max).
+const MS_TYPE: &str = "case when t.name in ('varchar', 'char', 'varbinary', 'binary') then t.name + '(' + case when c.max_length = -1 then 'max' else cast(c.max_length as varchar(10)) end + ')'
+      when t.name in ('nvarchar', 'nchar') then t.name + '(' + case when c.max_length = -1 then 'max' else cast(c.max_length / 2 as varchar(10)) end + ')'
+      when t.name in ('decimal', 'numeric') then t.name + '(' + cast(c.precision as varchar(10)) + ',' + cast(c.scale as varchar(10)) + ')'
+      when t.name in ('datetime2', 'time', 'datetimeoffset') then t.name + '(' + cast(c.scale as varchar(10)) + ')'
+      else t.name end";
+
+impl Ms {
+    /// `object_id(N'[schema].[name]')`
+    fn obj(&self, schema: &str, name: &str) -> String {
+        format!("object_id({})", self.lit(&self.qualified(schema, name)))
+    }
+    fn key_cols(&self, index: &str, desc: bool) -> String {
+        ms_agg(
+            ", ",
+            &format!(
+                "select ', ' + {}{} from sys.index_columns ic where ic.object_id = {index}.object_id and ic.index_id = {index}.index_id and ic.key_ordinal > 0 order by ic.key_ordinal",
+                if desc { "quotename(col_name(ic.object_id, ic.column_id))" } else { "col_name(ic.object_id, ic.column_id)" },
+                if desc { " + case when ic.is_descending_key = 1 then ' DESC' else '' end" } else { "" }
+            ),
+        )
+    }
+    fn fk_cols(&self, fk: &str, side: &str, quoted: bool) -> String {
+        let col = format!("col_name(k.{side}_object_id, k.{side}_column_id)");
+        ms_agg(", ", &format!("select ', ' + {} from sys.foreign_key_columns k where k.constraint_object_id = {fk}.object_id order by k.constraint_column_id", if quoted { format!("quotename({col})") } else { col }))
+    }
+}
+
+impl Dialect for Ms {
+    fn kind(&self) -> DbKind {
+        DbKind::Mssql
+    }
+    fn databases(&self) -> Option<&'static str> {
+        Some("select name from sys.databases where has_dbaccess(name) = 1 and name not in ('tempdb', 'model', 'msdb') order by name")
+    }
+    fn objects(&self, schema: &str) -> Vec<String> {
+        vec![format!(
+            "select o.name,
+                    case o.type when 'U' then 'table' when 'V' then 'view' when 'SO' then 'sequence' when 'P' then 'procedure' else 'function' end,
+                    case o.type when 'FN' then 'scalar' when 'IF' then 'inline table' when 'TF' then 'table' else '' end,
+                    cast(o.object_id as varchar(20))
+             from sys.objects o where o.schema_id = schema_id({}) and o.type in ('U', 'V', 'P', 'FN', 'IF', 'TF', 'SO') and o.is_ms_shipped = 0
+             order by o.name",
+            self.lit(schema)
+        )]
+    }
+    fn columns(&self, schema: &str, table: &str) -> String {
+        format!(
+            "select c.name, {MS_TYPE} + case when c.is_identity = 1 then ' identity' else '' end, c.is_nullable, object_definition(c.default_object_id),
+                    cast(case when exists(select 1 from sys.indexes i join sys.index_columns ic on ic.object_id = i.object_id and ic.index_id = i.index_id
+                                          where i.object_id = c.object_id and i.is_primary_key = 1 and ic.column_id = c.column_id) then 1 else 0 end as bit)
+             from sys.columns c join sys.types t on t.user_type_id = c.user_type_id
+             where c.object_id = {} order by c.column_id",
+            self.obj(schema, table)
+        )
+    }
+    fn indexes(&self, schema: &str, table: &str) -> String {
+        format!(
+            "select i.name, {}, i.is_unique, i.is_primary_key, lower(i.type_desc)
+             from sys.indexes i where i.object_id = {} and i.type > 0
+             order by i.is_primary_key desc, i.name",
+            self.key_cols("i", false),
+            self.obj(schema, table)
+        )
+    }
+    fn foreign_keys(&self, schema: &str, table: Option<&str>) -> String {
+        format!(
+            "select fk.name, object_name(fk.parent_object_id), {}, object_schema_name(fk.referenced_object_id), object_name(fk.referenced_object_id), {}
+             from sys.foreign_keys fk where fk.schema_id = schema_id({}){}
+             order by object_name(fk.parent_object_id), fk.name",
+            self.fk_cols("fk", "parent", false),
+            self.fk_cols("fk", "referenced", false),
+            self.lit(schema),
+            table.map(|t| format!(" and fk.parent_object_id = {}", self.obj(schema, t))).unwrap_or_default()
+        )
+    }
+    fn triggers(&self, schema: &str, table: &str) -> String {
+        format!(
+            "select t.name, case when t.is_instead_of_trigger = 1 then 'INSTEAD OF' else 'AFTER' end, {}, object_definition(t.object_id)
+             from sys.triggers t where t.parent_id = {} order by t.name",
+            ms_agg(" OR ", "select ' OR ' + e.type_desc from sys.trigger_events e where e.object_id = t.object_id order by e.type"),
+            self.obj(schema, table)
+        )
+    }
+    fn ddl(&self, schema: &str, name: &str, kind: &str, ident: Option<&str>) -> AppResult<DdlPlan> {
+        let obj = self.obj(schema, name);
+        let qual = self.lit(&self.qualified(schema, name));
+        Ok(match kind {
+            "table" => {
+                let lines = format!(
+                    "select ',' + char(10) + x.line from (
+                        select 0 as k, c.column_id as o, '    ' + quotename(c.name) + ' ' +
+                               case when cc.definition is not null then 'AS ' + cc.definition
+                                    else {MS_TYPE}
+                                         + isnull(' IDENTITY(' + cast(idc.seed_value as varchar(40)) + ',' + cast(idc.increment_value as varchar(40)) + ')', '')
+                                         + case when c.is_nullable = 1 then ' NULL' else ' NOT NULL' end
+                                         + isnull(' CONSTRAINT ' + quotename(dc.name) + ' DEFAULT ' + dc.definition, '') end collate database_default as line
+                        from sys.columns c join sys.types t on t.user_type_id = c.user_type_id
+                        left join sys.computed_columns cc on cc.object_id = c.object_id and cc.column_id = c.column_id
+                        left join sys.identity_columns idc on idc.object_id = c.object_id and idc.column_id = c.column_id
+                        left join sys.default_constraints dc on dc.object_id = c.default_object_id
+                        where c.object_id = {obj}
+                        union all
+                        select 1, 0, ('    CONSTRAINT ' + quotename(kc.name) + case kc.type when 'PK' then ' PRIMARY KEY ' else ' UNIQUE ' end + i.type_desc collate database_default + ' (' + {} + ')') collate database_default
+                        from sys.key_constraints kc join sys.indexes i on i.object_id = kc.parent_object_id and i.index_id = kc.unique_index_id
+                        where kc.parent_object_id = {obj}
+                        union all
+                        select 2, 0, ('    CONSTRAINT ' + quotename(fk.name) + ' FOREIGN KEY (' + {} + ') REFERENCES '
+                                     + quotename(object_schema_name(fk.referenced_object_id)) + '.' + quotename(object_name(fk.referenced_object_id)) + ' (' + {} + ')'
+                                     + case when fk.delete_referential_action > 0 then ' ON DELETE ' + replace(fk.delete_referential_action_desc, '_', ' ') else '' end
+                                     + case when fk.update_referential_action > 0 then ' ON UPDATE ' + replace(fk.update_referential_action_desc, '_', ' ') else '' end) collate database_default
+                        from sys.foreign_keys fk where fk.parent_object_id = {obj}
+                        union all
+                        select 3, 0, ('    CONSTRAINT ' + quotename(ck.name) + ' CHECK ' + ck.definition) collate database_default from sys.check_constraints ck where ck.parent_object_id = {obj}
+                     ) x order by x.k, x.o, x.line",
+                    self.key_cols("i", true),
+                    self.fk_cols("fk", "parent", true),
+                    self.fk_cols("fk", "referenced", true),
+                );
+                vec![
+                    (
+                        format!("select 'CREATE TABLE ' + quotename(schema_name(o.schema_id)) + '.' + quotename(o.name) + ' (' + char(10) + {} + char(10) + ');' from sys.objects o where o.object_id = {obj}", ms_agg(",\n", &lines)),
+                        0,
+                    ),
+                    (
+                        format!(
+                            "select 'CREATE ' + case when i.is_unique = 1 then 'UNIQUE ' else '' end + i.type_desc collate database_default + ' INDEX ' + quotename(i.name) + ' ON ' + {qual} + ' (' + {} + ')'
+                                    + isnull(' INCLUDE (' + {} + ')', '') + isnull(' WHERE ' + i.filter_definition, '') + ';'
+                             from sys.indexes i where i.object_id = {obj} and i.type in (1, 2) and i.is_primary_key = 0 and i.is_unique_constraint = 0 order by i.name",
+                            self.key_cols("i", true),
+                            ms_agg(", ", "select ', ' + quotename(col_name(ic.object_id, ic.column_id)) from sys.index_columns ic where ic.object_id = i.object_id and ic.index_id = i.index_id and ic.is_included_column = 1 order by ic.index_column_id"),
+                        ),
+                        0,
+                    ),
+                    (format!("select object_definition(t.object_id) from sys.triggers t where t.parent_id = {obj} order by t.name"), 0),
+                ]
+            }
+            "view" | "function" | "procedure" => {
+                let id = match ident.filter(|i| !i.is_empty()) {
+                    Some(i) if i.chars().all(|c| c.is_ascii_digit()) => i.to_string(),
+                    Some(_) => return Err(AppError::msg("object id must be a number")),
+                    None => obj,
+                };
+                vec![(format!("select object_definition({id})"), 0)]
+            }
+            "sequence" => vec![(
+                format!(
+                    "select 'CREATE SEQUENCE ' + {qual} + ' AS ' + type_name(s.user_type_id) + ' START WITH ' + cast(s.start_value as varchar(40))
+                            + ' INCREMENT BY ' + cast(s.increment as varchar(40)) + ' MINVALUE ' + cast(s.minimum_value as varchar(40))
+                            + ' MAXVALUE ' + cast(s.maximum_value as varchar(40)) + case when s.is_cycling = 1 then ' CYCLE' else ' NO CYCLE' end + ';'
+                     from sys.sequences s where s.object_id = {obj}"
+                ),
+                0,
+            )],
+            other => return Err(AppError::msg(format!("no DDL for {other}"))),
+        })
+    }
+    /// SHOWPLAN_XML must be alone in its batch: the driver runs each `GO`-separated part as its own batch.
+    fn explain(&self, sql: &str) -> (String, &'static str) {
+        (format!("SET SHOWPLAN_XML ON\nGO\n{}\nGO\nSET SHOWPLAN_XML OFF", strip_semicolon(sql)), "xml")
+    }
+    fn explain_cleanup(&self) -> Option<&'static str> {
+        Some("SET SHOWPLAN_XML OFF")
+    }
+    /// SQL Server needs ORDER BY for OFFSET … FETCH; `(SELECT NULL)` keeps the server's order when none is given.
+    fn page(&self, schema: Option<&str>, table: &str, filter: &str, order: &str, limit: u64, offset: u64) -> String {
+        let order = if order.trim().is_empty() { " ORDER BY (SELECT NULL)\n".to_string() } else { order_clause(order) };
+        format!("SELECT * FROM {}{}{order} OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY", self.from(schema, table), where_clause(filter))
+    }
+    fn count(&self, schema: Option<&str>, table: &str, filter: &str) -> String {
+        format!("SELECT count_big(*) FROM {}{}", self.from(schema, table), where_clause(filter))
+    }
+    fn begin(&self) -> Option<&'static str> {
+        None
+    }
+    fn tx_mode(&self, manual: bool) -> Option<&'static str> {
+        Some(if manual { "SET IMPLICIT_TRANSACTIONS ON" } else { "SET IMPLICIT_TRANSACTIONS OFF" })
+    }
+    /// With implicit transactions a statement that touches no table (SELECT 1) opens none, so COMMIT is guarded.
+    fn end_tx(&self, commit: bool) -> &'static str {
+        if commit { "IF @@TRANCOUNT > 0 COMMIT TRANSACTION" } else { "IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION" }
+    }
+    /// SQL Server has no read-only session switch (ApplicationIntent=ReadOnly only routes to a readable
+    /// secondary of an availability group), so a read-only connection refuses anything that can write.
+    fn read_only_violation(&self, sql: &str) -> Option<String> {
+        if let Some(w) = mssql_write_word(sql) {
+            return Some(format!("SQL Server has no read-only session, so statements containing {} are refused", w.to_uppercase()));
+        }
+        Dialect::read_only_violation(&Pg, sql)
+    }
+}
+
+/// The first word in T-SQL (outside strings, quoted names and comments) that can change data, schema, or
+/// permissions, or run code that could. Deliberately broad: a false positive only means a refused statement.
+pub fn mssql_write_word(sql: &str) -> Option<String> {
+    const WRITES: &[&str] = &[
+        "insert", "update", "delete", "merge", "truncate", "create", "alter", "drop", "grant", "revoke", "deny", "exec", "execute", "into", "bulk", "dbcc", "backup", "restore", "kill",
+        "shutdown", "reconfigure", "openrowset", "openquery", "opendatasource", "writetext", "updatetext", "sp_executesql",
+    ];
+    let b = sql.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'\'' | b'"' | b'[' => {
+                let close = if b[i] == b'[' { b']' } else { b[i] };
+                i += 1;
+                while i < b.len() {
+                    if b[i] == close {
+                        if b.get(i + 1) == Some(&close) {
+                            i += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            b'-' if b.get(i + 1) == Some(&b'-') => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if b.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < b.len() && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i += 1;
+            }
+            c if c.is_ascii_alphabetic() || c == b'_' || c == b'@' || c == b'#' => {
+                let end = (i..b.len()).find(|&j| !(b[j].is_ascii_alphanumeric() || matches!(b[j], b'_' | b'@' | b'#' | b'$'))).unwrap_or(b.len());
+                let w = sql[i..end].to_ascii_lowercase();
+                if WRITES.contains(&w.as_str()) {
+                    return Some(w);
+                }
+                i = end;
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+impl Dialect for Ch {
+    fn kind(&self) -> DbKind {
+        DbKind::Clickhouse
+    }
+    fn databases(&self) -> Option<&'static str> {
+        Some("select name from system.databases where name not in ('system', 'INFORMATION_SCHEMA', 'information_schema') order by name")
+    }
+    fn objects(&self, schema: &str) -> Vec<String> {
+        vec![format!(
+            "select name, multiIf(engine = 'View', 'view', engine = 'MaterializedView', 'matview', 'table'), engine, ''
+             from system.tables where database = {} and not is_temporary order by name",
+            self.lit(schema)
+        )]
+    }
+    fn columns(&self, schema: &str, table: &str) -> String {
+        format!(
+            "select name, type, startsWith(type, 'Nullable('), nullIf(default_expression, ''), is_in_primary_key
+             from system.columns where database = {} and table = {} order by position",
+            self.lit(schema),
+            self.lit(table)
+        )
+    }
+    /// The primary key (sparse, not unique) and the data-skipping indexes.
+    fn indexes(&self, schema: &str, table: &str) -> String {
+        let (s, t) = (self.lit(schema), self.lit(table));
+        format!(
+            "select 'PRIMARY KEY', primary_key, 0, 1, concat('ORDER BY ', sorting_key) from system.tables where database = {s} and name = {t} and primary_key != ''
+             union all
+             select name, expr, 0, 0, concat(type_full, ' GRANULARITY ', toString(granularity)) from system.data_skipping_indices where database = {s} and table = {t}"
+        )
+    }
+    /// ClickHouse has no foreign keys.
+    fn foreign_keys(&self, _schema: &str, _table: Option<&str>) -> String {
+        "select '', '', '', '', '', '' where 0".into()
+    }
+    /// ClickHouse has no triggers (materialized views play that part and are listed as objects).
+    fn triggers(&self, _schema: &str, _table: &str) -> String {
+        "select '', '', '', '' where 0".into()
+    }
+    fn ddl(&self, schema: &str, name: &str, kind: &str, _ident: Option<&str>) -> AppResult<DdlPlan> {
+        match kind {
+            "table" | "view" | "matview" => Ok(vec![(format!("SHOW CREATE TABLE {}", self.qualified(schema, name)), 0)]),
+            other => Err(AppError::msg(format!("no DDL for {other}"))),
+        }
+    }
+    fn explain(&self, sql: &str) -> (String, &'static str) {
+        (format!("EXPLAIN json = 1, indexes = 1, description = 1 {}", strip_semicolon(sql)), "json")
+    }
+    fn transactions(&self) -> bool {
+        false
+    }
+    fn begin(&self) -> Option<&'static str> {
+        None
+    }
+}
+
 /// Statements a read-only session must refuse, because they would switch the session (or the next
 /// transaction) back to read-write. The server enforces read-only; this closes the doors around it.
 pub fn lifts_read_only(sql: &str) -> bool {
@@ -356,6 +699,41 @@ mod tests {
     }
 
     #[test]
+    fn mssql_and_clickhouse_builders() {
+        let ms = dialect(DbKind::Mssql);
+        assert_eq!(ms.page(Some("dbo"), "orders", "", "", 50, 100), "SELECT * FROM [dbo].[orders] ORDER BY (SELECT NULL)\n OFFSET 100 ROWS FETCH NEXT 50 ROWS ONLY");
+        assert_eq!(ms.page(Some("dbo"), "a]b", "x = 1", "id desc", 10, 0), "SELECT * FROM [dbo].[a]]b] WHERE (x = 1\n) ORDER BY id desc\n OFFSET 0 ROWS FETCH NEXT 10 ROWS ONLY");
+        assert_eq!(ms.count(None, "t", ""), "SELECT count_big(*) FROM [t]");
+        assert!(ms.columns("dbo", "o'k").contains("object_id(N'[dbo].[o''k]')"));
+        let (plan, fmt) = ms.explain("select 1;");
+        assert_eq!((plan.as_str(), fmt), ("SET SHOWPLAN_XML ON\nGO\nselect 1\nGO\nSET SHOWPLAN_XML OFF", "xml"));
+        assert_eq!(ms.explain_cleanup(), Some("SET SHOWPLAN_XML OFF"));
+        assert_eq!((ms.begin(), ms.tx_mode(true), ms.end_tx(true)), (None, Some("SET IMPLICIT_TRANSACTIONS ON"), "IF @@TRANCOUNT > 0 COMMIT TRANSACTION"));
+        assert!(ms.ddl("dbo", "p", "procedure", Some("12; drop")).is_err());
+        assert_eq!(ms.ddl("dbo", "p", "procedure", Some("1234")).unwrap()[0].0, "select object_definition(1234)");
+
+        let ch = dialect(DbKind::Clickhouse);
+        assert_eq!(ch.page(Some("shop"), "ev`ents", "kind = 'x'", "", 5, 10), "SELECT * FROM `shop`.`ev\\`ents` WHERE (kind = 'x'\n) LIMIT 5 OFFSET 10");
+        assert!(ch.columns("sh'op", "t").contains("database = 'sh\\'op'"));
+        assert_eq!(ch.ddl("shop", "events", "table", None).unwrap()[0], ("SHOW CREATE TABLE `shop`.`events`".to_string(), 0));
+        assert!(ch.ddl("shop", "f", "function", None).is_err());
+        assert_eq!(ch.explain("select 1").0, "EXPLAIN json = 1, indexes = 1, description = 1 select 1");
+        assert!(!ch.transactions() && ms.transactions());
+    }
+
+    #[test]
+    fn mssql_read_only_refuses_writes() {
+        let ms = dialect(DbKind::Mssql);
+        for ok in ["SELECT * FROM [update] WHERE note = 'insert into x' -- delete\n", "with x as (select 1 a) select * from x", "SET SHOWPLAN_XML ON", "select updated_at from t /* drop */"] {
+            assert_eq!(ms.read_only_violation(ok), None, "{ok}");
+        }
+        for (bad, word) in [("with x as (select 1 a) delete from t", "delete"), ("select * into #t from t", "into"), ("EXEC sp_who", "exec"), ("TRUNCATE TABLE t", "truncate")] {
+            assert_eq!(mssql_write_word(bad).as_deref(), Some(word), "{bad}");
+            assert!(ms.read_only_violation(bad).unwrap().contains(&word.to_uppercase()));
+        }
+    }
+
+    #[test]
     fn read_only_escape_hatches_are_detected() {
         assert!(lifts_read_only("SET default_transaction_read_only = off"));
         assert!(lifts_read_only("begin  READ\n WRITE"));
@@ -373,7 +751,7 @@ mod print_sql {
     #[test]
     #[ignore]
     fn print_dialect_sql() {
-        for (kind, schema, table) in [(DbKind::Postgres, "public", "orders"), (DbKind::Mysql, "shop", "products")] {
+        for (kind, schema, table) in [(DbKind::Postgres, "public", "orders"), (DbKind::Mysql, "shop", "products"), (DbKind::Mssql, "dbo", "orders"), (DbKind::Clickhouse, "shop", "events")] {
             let d = dialect(kind);
             let mut all = d.objects(schema);
             all.extend([d.columns(schema, table), d.indexes(schema, table), d.foreign_keys(schema, None), d.triggers(schema, table)]);

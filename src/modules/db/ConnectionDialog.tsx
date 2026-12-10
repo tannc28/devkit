@@ -12,7 +12,14 @@ export interface SavedConn {
 }
 
 export const connStore = persisted<SavedConn[]>("devkit.db.connections", []);
-const DEFAULT_PORT: Record<DbKind, number | undefined> = { postgres: 5432, mysql: 3306, sqlite: undefined };
+const DEFAULT_PORT: Record<DbKind, number | undefined> = { postgres: 5432, mysql: 3306, sqlite: undefined, mssql: 1433, clickhouse: 8123 };
+const DEFAULT_USER: Record<DbKind, string | undefined> = { postgres: "postgres", mysql: "root", sqlite: undefined, mssql: "sa", clickhouse: "default" };
+const DEFAULT_DB: Record<DbKind, string | undefined> = { postgres: "postgres", mysql: undefined, sqlite: undefined, mssql: "master", clickhouse: "default" };
+/** ClickHouse's HTTP interface moves from 8123 to 8443 with TLS. */
+const CH_TLS_PORT = 8443;
+
+export const KIND_LABEL: Record<DbKind, string> = { postgres: "PostgreSQL", mysql: "MySQL", sqlite: "SQLite", mssql: "SQL Server", clickhouse: "ClickHouse" };
+export const KIND_BADGE: Record<DbKind, string> = { postgres: "PG", mysql: "MY", sqlite: "LITE", mssql: "MS", clickhouse: "CH" };
 
 export function newConn(): SavedConn {
   return { id: uid(), name: "New connection", config: { kind: "postgres", host: "127.0.0.1", port: 5432, user: "postgres", database: "postgres", ssl: "disable", ssh: null } };
@@ -88,12 +95,8 @@ export function ConnectionDialog({ conn, onClose, onSave }: { conn: SavedConn; o
           </div>
           <Segmented<DbKind>
             value={cfg.kind}
-            onChange={(kind) => set({ kind, port: DEFAULT_PORT[kind], user: kind === "mysql" ? "root" : kind === "postgres" ? "postgres" : undefined })}
-            options={[
-              { value: "postgres", label: "PostgreSQL" },
-              { value: "mysql", label: "MySQL" },
-              { value: "sqlite", label: "SQLite" },
-            ]}
+            onChange={(kind) => set({ kind, port: kind === "clickhouse" && cfg.ssl && cfg.ssl !== "disable" ? CH_TLS_PORT : DEFAULT_PORT[kind], user: DEFAULT_USER[kind], database: DEFAULT_DB[kind] ?? cfg.database })}
+            options={(Object.keys(KIND_LABEL) as DbKind[]).map((k) => ({ value: k, label: KIND_LABEL[k] }))}
             ariaLabel="Database type"
           />
         </div>
@@ -144,19 +147,39 @@ export function ConnectionDialog({ conn, onClose, onSave }: { conn: SavedConn; o
               </div>
               <div style={{ width: 190 }}>
                 <Field label="TLS">
-                  <Select
-                    value={cfg.ssl ?? "disable"}
-                    onChange={(ssl) => set({ ssl })}
-                    options={[
-                      { value: "disable", label: "Off" },
-                      { value: "require", label: "Require (no verify)" },
-                      { value: "verify-full", label: "Verify certificate" },
-                    ]}
-                    ariaLabel="TLS mode"
-                  />
+                  {cfg.kind === "mssql" ? (
+                    <Select
+                      value={cfg.ssl && cfg.ssl !== "disable" ? "require" : "disable"}
+                      onChange={(ssl) => set({ ssl })}
+                      options={[
+                        { value: "disable", label: "Off" },
+                        { value: "require", label: "Encrypt" },
+                      ]}
+                      ariaLabel="TLS mode"
+                    />
+                  ) : (
+                    <Select
+                      value={cfg.ssl ?? "disable"}
+                      onChange={(ssl) => {
+                        // ClickHouse serves HTTPS on another port: follow it while the port is a default one.
+                        const chPort = cfg.kind === "clickhouse" && (cfg.port === DEFAULT_PORT.clickhouse || cfg.port === CH_TLS_PORT || !cfg.port) ? (ssl === "disable" ? DEFAULT_PORT.clickhouse : CH_TLS_PORT) : cfg.port;
+                        set({ ssl, port: chPort });
+                      }}
+                      options={[
+                        { value: "disable", label: "Off" },
+                        { value: "require", label: "Require (no verify)" },
+                        { value: "verify-full", label: "Verify certificate" },
+                      ]}
+                      ariaLabel="TLS mode"
+                    />
+                  )}
                 </Field>
               </div>
             </div>
+            {cfg.kind === "mssql" && cfg.ssl && cfg.ssl !== "disable" && (
+              <Toggle checked={!!cfg.trustServerCert} onChange={(trustServerCert) => set({ trustServerCert })} label="Trust server certificate (skip validation, for self-signed certificates)" />
+            )}
+            {cfg.kind === "clickhouse" && <span className="small muted">ClickHouse is reached over its HTTP interface (8123, or 8443 with TLS). It has no transactions, so tables open read-only.</span>}
             <Toggle checked={!!cfg.readOnly} onChange={(readOnly) => set({ readOnly })} label="Read-only session (recommended for shared environments)" />
             <Toggle checked={!!ssh} onChange={(on) => set({ ssh: on ? { host: "", port: 22, user: "", auth: "password" } : null })} label="Connect through an SSH tunnel" />
             {ssh && (

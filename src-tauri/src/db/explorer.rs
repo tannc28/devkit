@@ -1,6 +1,6 @@
 //! Database explorer commands (databases, objects, table details, DDL, explain, table pages).
 //! Engine-specific SQL comes from `dialect`; this file only runs it and shapes the rows.
-use super::dialect::{dialect, lifts_read_only};
+use super::dialect::dialect;
 use super::split::split_statements;
 use super::{Conn, DbState, Entry, ResultSet};
 use crate::error::{AppError, AppResult};
@@ -18,6 +18,8 @@ pub(super) async fn run(e: &Entry, sql: &str, limit: usize) -> AppResult<Vec<Res
         Conn::Pg(c) => c.query(sql, limit).await,
         Conn::My(c) => c.query(sql, limit).await,
         Conn::Lite(c) => c.query(sql, limit).await,
+        Conn::Ms(c) => c.query(sql, limit).await,
+        Conn::Ch(c) => c.query(sql, limit).await,
     }
 }
 
@@ -186,7 +188,7 @@ pub async fn db_ddl(state: tauri::State<'_, DbState>, id: String, schema: String
 #[derive(Serialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ExplainOutput {
-    /// "json" (PostgreSQL, MySQL) or "rows" (SQLite: id, parent, notused, detail)
+    /// "json" (PostgreSQL, MySQL, ClickHouse), "xml" (SQL Server showplan) or "rows" (SQLite: id, parent, notused, detail)
     pub format: String,
     pub statement: String,
     pub raw: String,
@@ -199,18 +201,28 @@ pub async fn db_explain(state: tauri::State<'_, DbState>, id: String, sql: Strin
     if split_statements(&sql).len() != 1 {
         return Err(AppError::msg("Explain needs exactly one statement (put the cursor on it or select it)"));
     }
-    if e.read_only && lifts_read_only(&sql) {
-        return Err(AppError::msg("this connection is read-only"));
+    let d = dialect(e.kind);
+    if e.read_only
+        && let Some(why) = d.read_only_violation(&sql)
+    {
+        return Err(AppError::msg(format!("this connection is read-only: {why}")));
     }
-    let (stmt, format) = dialect(e.kind).explain(&sql);
-    let rows = rows(&e, &stmt).await?;
-    let raw = if format == "json" {
-        let t = rows.first().map(|r| text(cell(r, 0))).unwrap_or_default();
-        serde_json::from_str::<Value>(&t).and_then(|v| serde_json::to_string_pretty(&v)).unwrap_or(t)
+    let (stmt, format) = d.explain(&sql);
+    let result = rows(&e, &stmt).await;
+    if let Some(cleanup) = d.explain_cleanup() {
+        run(&e, cleanup, 1).await?;
+    }
+    let rows = result?;
+    let raw = if format == "json" || format == "xml" {
+        // ClickHouse prints its JSON plan one line per row.
+        let t = rows.iter().map(|r| text(cell(r, 0))).collect::<Vec<_>>().join("\n");
+        if format == "json" { serde_json::from_str::<Value>(&t).and_then(|v| serde_json::to_string_pretty(&v)).unwrap_or(t) } else { t }
     } else {
         rows.iter().map(|r| text(cell(r, 3))).collect::<Vec<_>>().join("\n")
     };
-    Ok(ExplainOutput { format: format.into(), statement: stmt, raw, rows })
+    // SQL Server's wrapper (SHOWPLAN on, GO, …) is plumbing: show the statement that was explained.
+    let statement = if format == "xml" { super::dialect::strip_semicolon(&sql).to_string() } else { stmt };
+    Ok(ExplainOutput { format: format.into(), statement, raw, rows })
 }
 
 #[derive(Serialize, Debug)]
@@ -234,8 +246,10 @@ pub async fn db_table_page(state: tauri::State<'_, DbState>, id: String, schema:
     if split_statements(&sql).len() != 1 || split_statements(&count).len() != 1 {
         return Err(AppError::msg("the filter and order must not contain ';'"));
     }
-    if e.read_only && lifts_read_only(&sql) {
-        return Err(AppError::msg("this connection is read-only"));
+    if e.read_only
+        && let Some(why) = d.read_only_violation(&sql)
+    {
+        return Err(AppError::msg(format!("this connection is read-only: {why}")));
     }
     let total = rows(&e, &count).await?.first().map(|r| cell(r, 0).as_u64().unwrap_or_else(|| text(cell(r, 0)).parse().unwrap_or(0))).unwrap_or(0);
     let mut sets = run(&e, &sql, limit as usize).await?;

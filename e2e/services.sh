@@ -4,7 +4,7 @@
 set -euo pipefail
 NET=devkit-test-net
 if [[ "${1:-up}" == "down" ]]; then
-  docker rm -f devkit-test-pg devkit-test-mysql devkit-test-redis devkit-test-kafka devkit-test-ssh devkit-test-mqtt >/dev/null 2>&1 || true
+  docker rm -f devkit-test-pg devkit-test-mysql devkit-test-mssql devkit-test-clickhouse devkit-test-redis devkit-test-kafka devkit-test-ssh devkit-test-mqtt >/dev/null 2>&1 || true
   docker network rm "$NET" >/dev/null 2>&1 || true
   exit 0
 fi
@@ -13,6 +13,10 @@ run() { local name=$1; shift; docker ps -a --format '{{.Names}}' | grep -qx "$na
 
 run devkit-test-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=devkit -e POSTGRES_DB=shop postgres:16-alpine
 run devkit-test-mysql -p 127.0.0.1:53306:3306 -e MYSQL_ROOT_PASSWORD=devkit -e MYSQL_DATABASE=shop mysql:8.4
+# SQL Server Developer edition (free for development and test; ACCEPT_EULA=Y accepts its EULA).
+run devkit-test-mssql -p 127.0.0.1:51433:1433 -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e 'MSSQL_SA_PASSWORD=Devkit-Passw0rd' mcr.microsoft.com/mssql/server:2022-latest
+# ClickHouse HTTP interface (user default / devkit).
+run devkit-test-clickhouse -p 127.0.0.1:58123:8123 -e CLICKHOUSE_DB=shop -e CLICKHOUSE_USER=default -e CLICKHOUSE_PASSWORD=devkit --ulimit nofile=262144:262144 clickhouse/clickhouse-server:26.11
 run devkit-test-redis -p 127.0.0.1:56379:6379 redis:7-alpine redis-server --requirepass devkit
 run devkit-test-kafka -p 127.0.0.1:59092:9092 \
   -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \

@@ -72,6 +72,8 @@ hmac = "0.12"
 
 webkit2gtk = { version = ">=2, <4", optional = true }
 cairo-rs = { version = ">=0.18, <0.23", optional = true, features = ["png"] }
+tiberius = { version = "0.12.3", default-features = false, features = ["rustls", "tds73"] }
+tokio-util = { version = "0.7", default-features = false, features = ["compat"] }
 
 # Linux links the system OpenSSL (the .deb declares libssl3). macOS and Windows build OpenSSL into the app,
 # and librdkafka is built with CMake there (its configure script does not run on Windows).

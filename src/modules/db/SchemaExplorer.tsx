@@ -168,7 +168,7 @@ export function SchemaExplorer({
     const o = d.obj;
     const isRel = o.kind === "table" || o.kind === "view" || o.kind === "matview";
     const qualified = kind === "sqlite" ? o.name : `${o.schema}.${o.name}`;
-    const hasDdl = kind === "postgres" || (kind === "mysql" ? o.kind !== "sequence" : isRel);
+    const hasDdl = kind === "postgres" || kind === "mssql" || (kind === "mysql" ? o.kind !== "sequence" : isRel);
     return [
       ...(isRel ? [{ label: "Open data", icon: <Table2 size={13} />, shortcut: "F4", onSelect: () => onOpenData(o, d.pk) }] : []),
       ...(hasDdl ? [{ label: "Show DDL", icon: <FileCode2 size={13} />, onSelect: () => onShowDdl(o) }] : []),

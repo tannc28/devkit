@@ -124,7 +124,7 @@ export const realtime = {
 };
 
 /* ---------------- Database ---------------- */
-export type DbKind = "postgres" | "mysql" | "sqlite";
+export type DbKind = "postgres" | "mysql" | "sqlite" | "mssql" | "clickhouse";
 export interface SshConfigWire {
   host: string;
   port?: number;
@@ -143,6 +143,8 @@ export interface DbConfigWire {
   database?: string;
   path?: string;
   ssl?: "disable" | "require" | "verify-full";
+  /** SQL Server: accept the server certificate without validating it. */
+  trustServerCert?: boolean;
   ssh?: SshConfigWire | null;
   /** Read-only session: for shared environments. */
   readOnly?: boolean;
@@ -201,7 +203,8 @@ export interface TableDetails {
   triggers: { name: string; timing: string; event: string; definition: string }[];
 }
 export interface ExplainOutput {
-  format: "json" | "rows";
+  /** json: PostgreSQL, MySQL, ClickHouse · xml: SQL Server showplan · rows: SQLite */
+  format: "json" | "xml" | "rows";
   statement: string;
   raw: string;
   rows: DbValue[][];

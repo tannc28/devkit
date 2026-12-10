@@ -43,6 +43,12 @@ pub fn split_statements(sql: &str) -> Vec<String> {
                     i += 1;
                 }
             }
+            // [bracketed names] of SQL Server and SQLite
+            b'[' => {
+                while i < b.len() && b[i] != b']' {
+                    i += 1;
+                }
+            }
             b'-' if b.get(i + 1) == Some(&b'-') => {
                 while i < b.len() && b[i] != b'\n' {
                     i += 1;
@@ -157,6 +163,7 @@ mod tests {
     fn escaped_quotes() {
         assert_eq!(split_statements("select 'it''s; ok'; select 2").len(), 2);
         assert_eq!(split_statements("select 'a\\'; b'; select 2").len(), 2);
+        assert_eq!(split_statements("select [a;b] from t; select 2").len(), 2);
     }
     #[test]
     fn detects_row_returning() {

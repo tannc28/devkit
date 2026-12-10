@@ -34,6 +34,15 @@ Backend (Rust crates)
   tokio-postgres-rustls ....................... MIT
   mysql_async ................................. MIT OR Apache-2.0
   rusqlite (bundles SQLite, public domain) .... MIT
+  tiberius (SQL Server / TDS client) .......... MIT OR Apache-2.0
+    with tokio-rustls 0.24, rustls 0.21, rustls-pemfile, rustls-native-certs 0.6,
+    sct ....................................... Apache-2.0 OR ISC OR MIT
+    rustls-webpki 0.101 ....................... ISC
+    asynchronous-codec, pretty-hex ............ MIT
+    connection-string, simdutf8, core_detect, multiversion_no_op, openssl-probe,
+    security-framework 2 / core-foundation 0.9 (macOS) ... MIT OR Apache-2.0
+    encoding_rs ............................... (Apache-2.0 OR MIT) AND BSD-3-Clause
+  tokio-util .................................. MIT
   russh ....................................... Apache-2.0
   redis-rs .................................... BSD-3-Clause
   rdkafka (bundles librdkafka, BSD-2-Clause) .. MIT

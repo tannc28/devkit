@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Check, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Download, Filter, ArrowDownUp, Plus, RefreshCw, Trash2, Undo2, Table2 } from "lucide-react";
 import { Badge, Button, Callout, DataGrid, Dialog, EmptyState, IconButton, Input, Select, Spinner, toast, type MenuItem } from "../../ds";
+import { flashStatus } from "../../lib/status";
 import { CodeEditor } from "../../ds/components/code";
 import { db, errorText, type DbKind, type DbValue, type ResultSet, type RowEdit } from "../../lib/ipc";
 import { ExportDialog, type ExportSource } from "./ExportDialog";
@@ -39,7 +40,10 @@ export function ReviewDialog({ review, onCancel, onApply }: { review: { statemen
  */
 export function TableEditor({ connId, kind, readOnly, schema, table, pk }: { connId: string; kind: DbKind; readOnly: boolean; schema: string; table: string; pk: string[] }) {
   const schemaArg = kind === "sqlite" ? null : schema;
-  const qi = (s: string) => (kind === "mysql" ? `\`${s.replace(/`/g, "``")}\`` : `"${s.replace(/"/g, '""')}"`);
+  const qi = (s: string) =>
+    kind === "mysql" ? `\`${s.replace(/`/g, "``")}\`` : kind === "clickhouse" ? `\`${s.replace(/\\/g, "\\\\").replace(/`/g, "\\`")}\`` : kind === "mssql" ? `[${s.replace(/]/g, "]]")}]` : `"${s.replace(/"/g, '""')}"`;
+  // ClickHouse: no transactions, and changes are ALTER TABLE … UPDATE/DELETE mutations, so its tables open read-only.
+  const engineReadOnly = kind === "clickhouse";
   const defaultOrder = pk.map(qi).join(", ");
   const [filterText, setFilterText] = useState("");
   const [orderText, setOrderText] = useState("");
@@ -79,8 +83,8 @@ export function TableEditor({ connId, kind, readOnly, schema, table, pk }: { con
 
   const pageRows = data?.result.rows ?? [];
   const columns = data?.result.columns ?? [];
-  const editable = !readOnly && pk.length > 0 && pk.every((k) => columns.some((c) => c.name === k));
-  const insertable = !readOnly && columns.length > 0;
+  const editable = !readOnly && !engineReadOnly && pk.length > 0 && pk.every((k) => columns.some((c) => c.name === k));
+  const insertable = !readOnly && !engineReadOnly && columns.length > 0;
   const rows = useMemo(() => {
     const base = [...pageRows, ...Array.from({ length: added }, () => columns.map(() => null as DbValue))];
     if (!edits.size) return base;
@@ -129,7 +133,7 @@ export function TableEditor({ connId, kind, readOnly, schema, table, pk }: { con
     if (!review) return;
     try {
       await db.applyEdits(connId, review.edits, false);
-      toast.success(`Applied ${review.statements.length} change(s)`, "Committed in one transaction");
+      flashStatus(`Applied ${review.statements.length} change(s) in one transaction`);
       setReview(null);
       load();
     } catch (e) {
@@ -275,6 +279,10 @@ export function TableEditor({ connId, kind, readOnly, schema, table, pk }: { con
         {editable ? (
           <Badge tone="accent">
             editable · {table} · pk {pk.join(", ")}
+          </Badge>
+        ) : engineReadOnly ? (
+          <Badge tone="warning" title="ClickHouse has no transactions and changes rows through ALTER TABLE … UPDATE/DELETE mutations; run those in a console.">
+            <span data-testid="db-engine-read-only">read-only · ClickHouse has no row edits</span>
           </Badge>
         ) : readOnly ? (
           <Badge tone="warning" title="This connection is read-only. Switch it off in the toolbar to edit rows.">read-only connection</Badge>

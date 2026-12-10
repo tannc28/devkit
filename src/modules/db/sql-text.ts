@@ -1,4 +1,4 @@
-import { formatDialect, postgresql, mysql, sqlite } from "sql-formatter";
+import { formatDialect, postgresql, mysql, sqlite, transactsql, clickhouse } from "sql-formatter";
 import type { DbKind } from "../../lib/ipc";
 
 export interface StatementRange {
@@ -94,7 +94,7 @@ export function statementAt(sql: string, pos: number): StatementRange | null {
 
 /** Reformats SQL with sql-formatter in the connection's dialect; keywords upper-case. */
 export function formatSql(sql: string, kind: DbKind): string {
-  const dialect = kind === "mysql" ? mysql : kind === "sqlite" ? sqlite : postgresql;
+  const dialect = { postgres: postgresql, mysql, sqlite, mssql: transactsql, clickhouse }[kind];
   return formatDialect(sql, { dialect, keywordCase: "upper", tabWidth: 2 });
 }
 
@@ -102,5 +102,7 @@ export function formatSql(sql: string, kind: DbKind): string {
 export const BUILTIN_FUNCTIONS: Record<DbKind, string[]> = {
   postgres: ["count", "sum", "avg", "min", "max", "coalesce", "nullif", "greatest", "least", "now", "current_date", "date_trunc", "extract", "to_char", "to_date", "age", "lower", "upper", "length", "substring", "trim", "replace", "concat", "concat_ws", "string_agg", "array_agg", "json_agg", "jsonb_build_object", "row_number", "rank", "dense_rank", "lag", "lead", "round", "abs", "random", "generate_series", "unnest"],
   mysql: ["count", "sum", "avg", "min", "max", "coalesce", "ifnull", "nullif", "if", "now", "curdate", "date_format", "datediff", "date_add", "lower", "upper", "length", "char_length", "substring", "trim", "replace", "concat", "concat_ws", "group_concat", "json_object", "json_extract", "row_number", "rank", "lag", "lead", "round", "abs", "rand"],
+  mssql: ["count", "count_big", "sum", "avg", "min", "max", "coalesce", "isnull", "nullif", "iif", "choose", "getdate", "sysdatetime", "sysutcdatetime", "dateadd", "datediff", "datepart", "datename", "eomonth", "format", "convert", "cast", "try_convert", "try_cast", "lower", "upper", "len", "datalength", "substring", "trim", "ltrim", "rtrim", "replace", "concat", "concat_ws", "string_agg", "string_split", "charindex", "patindex", "json_value", "json_query", "openjson", "row_number", "rank", "dense_rank", "ntile", "lag", "lead", "round", "abs", "newid", "object_id", "object_name", "schema_name", "db_name"],
+  clickhouse: ["count", "sum", "avg", "min", "max", "uniq", "uniqExact", "any", "anyLast", "argMin", "argMax", "groupArray", "groupUniqArray", "quantile", "quantiles", "median", "topK", "countIf", "sumIf", "avgIf", "if", "multiIf", "coalesce", "ifNull", "nullIf", "now", "today", "yesterday", "toDate", "toDateTime", "toStartOfDay", "toStartOfHour", "toStartOfMonth", "toYYYYMM", "formatDateTime", "dateDiff", "lower", "upper", "length", "substring", "trim", "replaceAll", "concat", "splitByChar", "arrayJoin", "arrayMap", "arrayFilter", "has", "JSONExtractString", "JSONExtractInt", "toString", "toUInt64", "toInt64", "toFloat64", "round", "abs", "rand", "row_number", "rank", "lagInFrame", "leadInFrame"],
   sqlite: ["count", "sum", "avg", "min", "max", "total", "coalesce", "ifnull", "nullif", "iif", "date", "time", "datetime", "julianday", "strftime", "lower", "upper", "length", "substr", "trim", "replace", "instr", "group_concat", "json_extract", "json_object", "row_number", "rank", "lag", "lead", "round", "abs", "random", "typeof"],
 };

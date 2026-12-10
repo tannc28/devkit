@@ -60,6 +60,55 @@ function myNode(key: string, v: Json): PlanNode {
   };
 }
 
+/** ClickHouse `EXPLAIN json = 1, indexes = 1, description = 1`: [{ "Plan": { "Node Type", "Description", "Indexes", "Plans" } }] (no costs). */
+function chNode(p: Json): PlanNode {
+  const idx = Array.isArray(p["Indexes"])
+    ? (p["Indexes"] as Json[]).map((i) => `${str(i.Type)}${i.Name ? ` ${str(i.Name)}` : ""}${i.Keys ? ` (${(i.Keys as unknown[]).join(", ")})` : ""}: ${str(i["Selected Granules"])}/${str(i["Initial Granules"])} granules`)
+    : [];
+  return {
+    label: `${str(p["Node Type"])}${p["Node Type"] === "ReadFromMergeTree" && p["Description"] ? ` ${str(p["Description"])}` : ""}`,
+    detail: [p["Node Type"] === "ReadFromMergeTree" ? "" : str(p["Description"]), ...idx].filter(Boolean).join("; "),
+    cost: "",
+    rows: "",
+    children: Array.isArray(p["Plans"]) ? (p["Plans"] as Json[]).map(chNode) : [],
+  };
+}
+
+/** SQL Server `SET SHOWPLAN_XML ON`: nested <RelOp PhysicalOp LogicalOp EstimateRows EstimatedTotalSubtreeCost>. */
+function msTree(xml: string): PlanNode[] {
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  if (doc.getElementsByTagName("parsererror").length) return [];
+  /** Elements below `el` down to, but not into, the next RelOp. */
+  const own = (el: Element, name: string): Element[] => {
+    const out: Element[] = [];
+    const walk = (e: Element) => {
+      for (const c of Array.from(e.children)) {
+        if (c.localName === name) out.push(c);
+        if (c.localName !== "RelOp") walk(c);
+      }
+    };
+    walk(el);
+    return out;
+  };
+  const node = (op: Element): PlanNode => {
+    const phys = op.getAttribute("PhysicalOp") ?? "";
+    const logical = op.getAttribute("LogicalOp") ?? "";
+    const obj = own(op, "Object")[0];
+    const name = (a: string) => obj?.getAttribute(a)?.replace(/^\[|\]$/g, "") ?? "";
+    const target = obj ? ` on ${name("Table")}${obj.getAttribute("Index") ? `.${name("Index")}` : ""}` : "";
+    const pred = own(op, "Predicate")[0]?.getElementsByTagNameNS("*", "ScalarOperator")[0]?.getAttribute("ScalarString");
+    const seek = own(op, "SeekPredicates")[0] ? "seek" : "";
+    return {
+      label: `${phys}${logical && logical !== phys ? ` (${logical})` : ""}${target}`,
+      detail: [seek, pred && `predicate: ${pred}`].filter(Boolean).join("; "),
+      cost: op.getAttribute("EstimatedTotalSubtreeCost") ?? "",
+      rows: op.getAttribute("EstimateRows") ?? "",
+      children: own(op, "RelOp").map(node),
+    };
+  };
+  return Array.from(doc.getElementsByTagNameNS("*", "QueryPlan")).flatMap((qp) => own(qp, "RelOp").map(node));
+}
+
 /** SQLite `EXPLAIN QUERY PLAN` rows (id, parent, notused, detail). */
 function liteTree(rows: DbValue[][]): PlanNode[] {
   const nodes = new Map<string, PlanNode>();
@@ -76,13 +125,14 @@ function liteTree(rows: DbValue[][]): PlanNode[] {
 
 export function parsePlan(out: ExplainOutput): PlanNode[] {
   if (out.format === "rows") return liteTree(out.rows);
+  if (out.format === "xml") return msTree(out.raw);
   let doc: unknown;
   try {
     doc = JSON.parse(out.raw);
   } catch {
     return [];
   }
-  if (Array.isArray(doc)) return doc.filter(isObj).filter((d) => isObj(d.Plan)).map((d) => pgNode(d.Plan as Json));
+  if (Array.isArray(doc)) return doc.filter(isObj).filter((d) => isObj(d.Plan)).map((d) => ("Startup Cost" in (d.Plan as Json) ? pgNode : chNode)(d.Plan as Json));
   if (isObj(doc) && isObj(doc.query_block)) return [myNode("query_block", doc.query_block)];
   return [];
 }

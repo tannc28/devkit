@@ -17,6 +17,13 @@ if ! curl -s -o /dev/null 127.0.0.1:58080/status; then
   sleep 0.5
 fi
 
+# SQL Server and ClickHouse take a few seconds after the container starts before they accept queries.
+for _ in $(seq 1 60); do
+  docker exec devkit-test-mssql /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Devkit-Passw0rd -Q "SELECT 1" >/dev/null 2>&1 &&
+    [[ $(curl -s 127.0.0.1:58123/ping) == "Ok." ]] && break
+  sleep 1
+done
+
 # MQTT: one retained message, and a heartbeat every second for the length of the run.
 MPUB=(docker exec devkit-test-mqtt mosquitto_pub -u devkit -P devkit)
 "${MPUB[@]}" -r -q 1 -t devkit/e2e/config -m '{"mode":"auto","interval":1}'

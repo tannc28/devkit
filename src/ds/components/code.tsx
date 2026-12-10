@@ -7,7 +7,7 @@ import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap, c
 import { searchKeymap, highlightSelectionMatches } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import { json } from "@codemirror/lang-json";
-import { sql, PostgreSQL, MySQL, SQLite, type SQLNamespace } from "@codemirror/lang-sql";
+import { sql, PostgreSQL, MySQL, SQLite, MSSQL, SQLDialect, type SQLNamespace } from "@codemirror/lang-sql";
 import { javascript } from "@codemirror/lang-javascript";
 import { yaml } from "@codemirror/lang-yaml";
 import { xml } from "@codemirror/lang-xml";
@@ -17,7 +17,7 @@ import { MergeView } from "@codemirror/merge";
 export type CodeLang = "json" | "sql" | "javascript" | "graphql" | "yaml" | "xml" | "html" | "text";
 
 export interface SqlOptions {
-  dialect?: "postgres" | "mysql" | "sqlite";
+  dialect?: "postgres" | "mysql" | "sqlite" | "mssql" | "clickhouse";
   schema?: SQLNamespace;
   defaultSchema?: string;
   /** Function names offered by autocomplete (built-ins and the schema's routines). */
@@ -68,12 +68,27 @@ const templateVars = ViewPlugin.fromClass(
   { decorations: (v) => v.decorations },
 );
 
+/** ClickHouse: backtick or double-quote identifiers, backslash escapes in strings, its own clauses and types. */
+const ClickHouse = SQLDialect.define({
+  keywords:
+    "select from where prewhere group by having order limit offset by with totals rollup cube join array left right inner outer full cross any all asof global semi anti on using as distinct union except intersect insert into values format settings create table view materialized database dictionary if not exists engine partition primary key sample ttl alter add drop modify column comment update delete optimize final deduplicate rename exchange truncate attach detach show describe desc explain use set system kill query mutation and or not in like ilike between is null case when then else end interval to over window qualify fill step",
+  types:
+    "uint8 uint16 uint32 uint64 uint128 uint256 int8 int16 int32 int64 int128 int256 float32 float64 decimal decimal32 decimal64 decimal128 decimal256 bool boolean string fixedstring uuid date date32 datetime datetime64 enum enum8 enum16 array tuple map nullable lowcardinality nested json ipv4 ipv6 nothing",
+  builtin: "count sum avg min max uniq uniqexact any anylast argmin argmax groupArray toDate toDateTime now today",
+  identifierQuotes: '`"',
+  backslashEscapes: true,
+  hashComments: true,
+  caseInsensitiveIdentifiers: false,
+});
+
+const SQL_DIALECTS: Record<NonNullable<SqlOptions["dialect"]>, SQLDialect> = { postgres: PostgreSQL, mysql: MySQL, sqlite: SQLite, mssql: MSSQL, clickhouse: ClickHouse };
+
 function langExt(lang: CodeLang, sqlOpts?: SqlOptions): Extension {
   switch (lang) {
     case "json":
       return json();
     case "sql": {
-      const dialect = sqlOpts?.dialect === "mysql" ? MySQL : sqlOpts?.dialect === "sqlite" ? SQLite : PostgreSQL;
+      const dialect = SQL_DIALECTS[sqlOpts?.dialect ?? "postgres"];
       const support = sql({ dialect, schema: sqlOpts?.schema, defaultSchema: sqlOpts?.defaultSchema, upperCaseKeywords: true });
       if (!sqlOpts?.functions?.length) return support;
       const fns = completeFromList([...new Set(sqlOpts.functions)].map((f) => ({ label: f, type: "function", apply: `${f}(`, boost: -1 })));

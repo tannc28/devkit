@@ -23,7 +23,7 @@ export function ExplainView({ out }: { out: ExplainOutput }) {
   return (
     <div className="col fill" style={{ gap: 0 }} data-testid="db-explain-view">
       <div className="row dk-explain-head">
-        <b className="small">Query plan</b>
+        <b className="small" style={{ whiteSpace: "nowrap" }}>Query plan</b>
         <span className="small muted mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {out.statement}
         </span>
