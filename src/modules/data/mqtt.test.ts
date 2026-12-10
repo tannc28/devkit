@@ -83,3 +83,59 @@ mqtt:
     expect(parseConnections("", "mqtt")).toEqual([]);
   });
 });
+
+import { buildTopicTree, formatPayload, inSubtree, messageQuery, nextSubColor, SUB_COLORS, visibleTopicRows, type Received } from "./mqtt";
+const rx = (topic: string, payload: string, seq: number, binary = false): Received => ({ topic, payload, binary, truncated: false, qos: 0, retain: false, dup: false, size: payload.length, atMs: seq, seq });
+
+describe("mqtt topic tree", () => {
+  const msgs = [rx("home/kitchen/temp", "21", 1), rx("home/kitchen/temp", "22", 2), rx("home/hall/door", "open", 3), rx("garage", "x", 4)];
+  const root = buildTopicTree(msgs);
+  it("counts messages per node and keeps each topic's newest message", () => {
+    const home = root.children.get("home")!;
+    expect(root.count).toBe(4);
+    expect(home.count).toBe(3);
+    expect(home.own).toBe(0);
+    const temp = home.children.get("kitchen")!.children.get("temp")!;
+    expect(temp.path).toBe("home/kitchen/temp");
+    expect(temp.own).toBe(2);
+    expect(temp.last?.payload).toBe("22");
+  });
+  it("lists open nodes depth-first in name order", () => {
+    expect(visibleTopicRows(root, "", () => false).map((n) => n.path)).toEqual(["garage", "home"]);
+    expect(visibleTopicRows(root, "", (_, d) => d < 1).map((n) => n.path)).toEqual(["garage", "home", "home/hall", "home/kitchen"]);
+  });
+  it("search keeps matches and their ancestors, expanded", () => {
+    expect(visibleTopicRows(root, "TEMP", () => false).map((n) => n.path)).toEqual(["home", "home/kitchen", "home/kitchen/temp"]);
+    expect(visibleTopicRows(root, "nothing", () => true)).toEqual([]);
+  });
+  it("knows a subtree", () => {
+    expect(inSubtree("home", "home/hall/door")).toBe(true);
+    expect(inSubtree("home", "home")).toBe(true);
+    expect(inSubtree("home", "homework/x")).toBe(false);
+  });
+});
+
+describe("mqtt message search and payload formats", () => {
+  it("searches topic and payload; wildcards match topics only", () => {
+    const m = { topic: "a/b/c", payload: '{"celsius":21}' };
+    expect(messageQuery("CELSIUS")(m)).toBe(true);
+    expect(messageQuery("b/c")(m)).toBe(true);
+    expect(messageQuery("a/+/c")(m)).toBe(true);
+    expect(messageQuery("x/+")(m)).toBe(false);
+    expect(messageQuery("nope")(m)).toBe(false);
+  });
+  it("formats payloads", () => {
+    const t = { payload: '{"a":1}', binary: false };
+    expect(formatPayload(t, "auto").json).toEqual({ a: 1 });
+    expect(formatPayload(t, "hex").text).toBe("7b 22 61 22 3a 31 7d");
+    expect(formatPayload(t, "base64").text).toBe(btoa('{"a":1}'));
+    expect(formatPayload({ payload: "hi", binary: false }, "json").error).toBeTruthy();
+    const b = { payload: btoa("\x00\xffok"), binary: true };
+    expect(formatPayload(b, "hex").text).toBe("00 ff 6f 6b");
+    expect(formatPayload(b, "base64").text).toBe(b.payload);
+  });
+  it("hands out unused subscription colours first", () => {
+    expect(nextSubColor([])).toBe(SUB_COLORS[0]);
+    expect(nextSubColor([SUB_COLORS[0]])).toBe(SUB_COLORS[1]);
+  });
+});

@@ -4,6 +4,7 @@ import { useSettings } from "../../lib/settings";
 import { envFromYaml, envToYaml, valueFromFile, newRequest, requestFromYaml, requestToYaml, slug, type ApiRequest, type Environment } from "./model";
 import type { Vars } from "./template";
 import { DEFAULT_MAX_TABS, evictTabs, openTab } from "./tabs";
+import { pickActiveEnv } from "./resolve";
 
 export interface HistoryEntry {
   at: number;
@@ -82,7 +83,8 @@ export const useApi = create<ApiStore>((set, get) => ({
   fileList: [],
   requests: {},
   envs: [],
-  activeEnv: localStorage.getItem(LS_ENV),
+  // An empty string stored under LS_ENV means "No environment" was picked on purpose.
+  activeEnv: localStorage.getItem(LS_ENV) || null,
   runtime: loadJson(LS_RUNTIME, {}),
   tabs: loadJson<ApiRequest[]>(LS_TABS, []).map((request) => ({ request, dirty: false, log: [], preview: request.id === localStorage.getItem(LS_PREVIEW) })),
   activeTab: null,
@@ -107,7 +109,7 @@ export const useApi = create<ApiStore>((set, get) => ({
       }
     }
     const tabs = get().tabs.length ? get().tabs : [{ request: newRequest(), dirty: false, log: [] }];
-    set({ root, fileList: list, requests, envs, tabs, activeTab: get().activeTab ?? tabs[0].request.id, activeEnv: get().activeEnv && envs.some((e) => e.name === get().activeEnv) ? get().activeEnv : (envs[0]?.name ?? null) });
+    set({ root, fileList: list, requests, envs, tabs, activeTab: get().activeTab ?? tabs[0].request.id, activeEnv: pickActiveEnv(get().activeEnv, envs.map((e) => e.name), localStorage.getItem(LS_ENV) === "") });
   },
 
   open(r, pin = false) {
@@ -186,8 +188,7 @@ export const useApi = create<ApiStore>((set, get) => ({
   },
   setActiveEnv(name) {
     set({ activeEnv: name });
-    if (name) localStorage.setItem(LS_ENV, name);
-    else localStorage.removeItem(LS_ENV);
+    localStorage.setItem(LS_ENV, name ?? "");
   },
   setRuntime(name, value) {
     const env = get().activeEnv ?? "__none__";

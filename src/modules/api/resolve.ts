@@ -93,3 +93,10 @@ export function resolveRequest(r: ApiRequest, vars: Vars, opts: { timeoutMs?: nu
     missing: [...missing],
   };
 }
+
+/** The environment to keep after a reload: the current one while it exists, none when "No environment" was picked, else the first. */
+export function pickActiveEnv(current: string | null, names: string[], noneChosen: boolean): string | null {
+  if (current && names.includes(current)) return current;
+  if (noneChosen) return null;
+  return names[0] ?? null;
+}

@@ -318,9 +318,9 @@ export default function ApiModule() {
         <Select
           variant="ghost"
           size="sm"
-          value={s.activeEnv ?? undefined}
-          onChange={(n) => s.setActiveEnv(n)}
-          options={s.envs.map((e) => ({ value: e.name, label: e.name, icon: <Globe2 size={12} /> }))}
+          value={s.activeEnv ?? NO_ENV}
+          onChange={(n) => s.setActiveEnv(n === NO_ENV ? null : n)}
+          options={[{ value: NO_ENV, label: "No environment", text: "No environment", icon: <Globe2 size={12} className="muted" /> }, ...s.envs.map((e) => ({ value: e.name, label: e.name, icon: <Globe2 size={12} /> }))]}
           placeholder="No environment"
           searchable
           searchPlaceholder="Find environment…"
@@ -478,6 +478,9 @@ function WsComposer({ id, disabled }: { id: string; disabled: boolean }) {
   );
 }
 
+
+/** Select value for "No environment"; variables then come from runtime values and built-ins only. */
+const NO_ENV = "\u0000none";
 
 /**
  * The URL exactly as it will be sent, with the environment it comes from. Values from the keychain or

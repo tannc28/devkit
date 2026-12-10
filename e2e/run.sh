@@ -41,7 +41,8 @@ echo "e2e tmp: $TMP"
 set +e
 timeout 300 "$BIN" >"$TMP/app.log" 2>&1; grep -E "^\[e2e\]" "$TMP/app.log" | tee "$TMP/e2e.log"
 set -e
-FAILS=$(grep -c ' FAIL ' "$TMP/e2e.log" || true)
+# An exception that aborts the scenario logs "FAILED: …" and must fail the run too.
+FAILS=$(grep -cE ' FAIL |FAILED:' "$TMP/e2e.log" || true)
 PASSES=$(grep -c ' PASS ' "$TMP/e2e.log" || true)
 echo "e2e: $PASSES passed, $FAILS failed"
 [[ "$FAILS" == "0" && "$PASSES" -gt 0 ]]

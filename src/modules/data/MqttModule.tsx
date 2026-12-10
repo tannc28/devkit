@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { RadioTower, Plug, Plus, Pencil, Pause, Play, Trash2, X, Send, Search, ShieldCheck, Unplug, FolderOpen, ChevronDown, ChevronUp } from "lucide-react";
+import { RadioTower, Plug, Plus, Pencil, Pause, Play, Trash2, X, Send, Search, ShieldCheck, Unplug, FolderOpen, ChevronDown, ChevronUp, ChevronRight, Copy, FolderTree, Filter } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { Badge, Button, Callout, DataGrid, Dialog, EmptyState, Field, IconButton, Input, JsonViewer, Panel, PanelHeader, Segmented, Select, Split, StatusDot, Toolbar, toast, Toggle, Tooltip, useRegisterCommands, type GridColumn } from "../../ds";
 import { CodeEditor } from "../../ds/components/code";
 import { errorText, mqtt, secrets, uid, type MqttConfigWire, type MqttEvent } from "../../lib/ipc";
 import { loadWorkspaceConnections, mergeConnections } from "../../lib/connections";
 import { persisted } from "../../lib/settings";
-import { useModuleStatus } from "../../lib/status";
-import { appendCapped, clock, filterError, formatBytes, jsonPayload, preview, topicMatches, topicQuery, type Received } from "./mqtt";
+import { flashStatus, useModuleStatus } from "../../lib/status";
+import { appendCapped, buildTopicTree, clock, filterError, formatBytes, formatPayload, inSubtree, messageQuery, nextSubColor, preview, topicMatches, visibleTopicRows, type PayloadFormat, type Received, type TopicNode } from "./mqtt";
 
 interface SavedMqtt {
   id: string;
@@ -19,7 +19,10 @@ interface Sub {
   filter: string;
   qos: number;
   granted?: number;
+  color: string;
 }
+/** What the message list is narrowed to: one subscription (MQTTX) or one topic-tree node and its subtree. */
+type Scope = { kind: "sub"; filter: string } | { kind: "node"; path: string } | null;
 type Status = { state: "off" } | { state: "connecting" } | { state: "on"; route: string; clientId: string; readOnly: boolean } | { state: "retrying"; route: string; clientId: string; readOnly: boolean; error: string };
 
 const store = persisted<SavedMqtt[]>("devkit.mqtt.connections", []);
@@ -52,6 +55,8 @@ export default function MqttModule() {
   const [paused, setPaused] = useState(false);
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState<number | null>(null);
+  const [scope, setScope] = useState<Scope>(null);
+  const [format, setFormat] = useState<PayloadFormat>("auto");
   const [liveId, setLiveId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now());
   const seq = useRef(0);
@@ -89,6 +94,7 @@ export default function MqttModule() {
     setStatus({ state: "off" });
     setLiveId(null);
     setSubs([]);
+    setScope(null);
     if (id) await mqtt.disconnect(id).catch(() => {});
   };
 
@@ -122,7 +128,10 @@ export default function MqttModule() {
     if (!connId) return;
     try {
       const granted = await mqtt.subscribe(connId, filter, qos);
-      setSubs((s) => [...s.filter((x) => x.filter !== filter), { filter, qos, granted }]);
+      setSubs((s) => {
+        const old = s.find((x) => x.filter === filter);
+        return [...s.filter((x) => x.filter !== filter), { filter, qos, granted, color: old?.color ?? nextSubColor(s.map((x) => x.color)) }];
+      });
     } catch (e) {
       toast.error(`Cannot subscribe to ${filter}`, errorText(e));
     }
@@ -130,6 +139,7 @@ export default function MqttModule() {
   const unsubscribe = async (filter: string) => {
     if (connId) await mqtt.unsubscribe(connId, filter).catch((e) => toast.error("Unsubscribe failed", errorText(e)));
     setSubs((s) => s.filter((x) => x.filter !== filter));
+    setScope((sc) => (sc?.kind === "sub" && sc.filter === filter ? null : sc));
   };
 
   const setPause = (p: boolean) => {
@@ -147,6 +157,7 @@ export default function MqttModule() {
     setHeld(0);
     setMsgs([]);
     setSel(null);
+    setScope(null);
     total.current = 0;
   };
 
@@ -166,12 +177,14 @@ export default function MqttModule() {
     [conns, live, paused],
   );
 
-  const matches = useMemo(() => topicQuery(query), [query]);
-  const shown = useMemo(() => msgs.filter((m) => matches(m.topic)).reverse(), [msgs, matches]); // newest first
+  const matches = useMemo(() => messageQuery(query), [query]);
+  const inScope = useMemo(() => (!scope ? () => true : scope.kind === "sub" ? (t: string) => topicMatches(scope.filter, t) : (t: string) => inSubtree(scope.path, t)), [scope]);
+  const shown = useMemo(() => msgs.filter((m) => inScope(m.topic) && matches(m)).reverse(), [msgs, matches, inScope]); // newest first
+  const tree = useMemo(() => buildTopicTree(msgs), [msgs]);
   const rows = useMemo(() => shown.map((m) => [clock(m.atMs), m.topic, m.qos, m.retain ? "yes" : "", formatBytes(m.size), preview(m)]), [shown]);
   const selectedRow = sel === null ? undefined : shown.findIndex((m) => m.seq === sel);
   const selected = selectedRow !== undefined && selectedRow >= 0 ? shown[selectedRow] : undefined;
-  const parsed = useMemo(() => (selected ? jsonPayload(selected) : undefined), [selected]);
+  const shownPayload = useMemo(() => (selected ? formatPayload(selected, format) : undefined), [selected, format]);
   const counts = useMemo(() => subs.map((s) => msgs.reduce((n, m) => n + (topicMatches(s.filter, m.topic) ? 1 : 0), 0)), [subs, msgs]);
   const rate = useMemo(() => msgs.reduce((n, m) => n + (m.atMs > now - 5000 ? 1 : 0), 0) / 5, [msgs, now]);
   const readOnly = (status.state === "on" || status.state === "retrying") && status.readOnly;
@@ -225,25 +238,53 @@ export default function MqttModule() {
         {live ? (
           <>
             <SubscribeBar onSubscribe={subscribe} />
-            <div className="grow" style={{ overflow: "auto", padding: 4 }} data-testid="mqtt-subs">
-              {subs.map((s, i) => (
-                <div key={s.filter} className="dk-tree-row" style={{ paddingLeft: 8 }}>
-                  <RadioTower size={12} className="muted" />
-                  <span className="dk-tree-label mono small" title={s.filter}>
-                    {s.filter}
-                  </span>
-                  <span className="dk-tree-meta">
-                    <Tooltip content={`Requested QoS ${s.qos}, broker granted QoS ${s.granted}`}>
-                      <span>q{s.granted}</span>
-                    </Tooltip>{" "}
-                    · {counts[i].toLocaleString()}
-                  </span>
-                  <IconButton label={`Unsubscribe ${s.filter}`} size="sm" onClick={() => unsubscribe(s.filter)}>
-                    <X size={12} />
-                  </IconButton>
+            <div className="grow" style={{ minHeight: 0 }}>
+              <Split id="mqtt-left" orientation="vertical" sizes={["24%", "76%"]} minSizes={["12%", "25%"]}>
+                <div style={{ overflow: "auto", height: "100%", padding: 4 }} data-testid="mqtt-subs">
+                  {subs.map((s, i) => {
+                    const on = scope?.kind === "sub" && scope.filter === s.filter;
+                    return (
+                      <div
+                        key={s.filter}
+                        className="dk-tree-row"
+                        role="button"
+                        tabIndex={0}
+                        aria-pressed={on}
+                        aria-selected={on}
+                        title={on ? "Showing only this subscription. Click to show all." : "Show only messages of this subscription"}
+                        style={{ paddingLeft: 8 }}
+                        onClick={() => setScope(on ? null : { kind: "sub", filter: s.filter })}
+                        onKeyDown={(e) => e.key === "Enter" && setScope(on ? null : { kind: "sub", filter: s.filter })}
+                      >
+                        <span className="dk-dot" style={{ background: s.color }} aria-hidden />
+                        <span className="dk-tree-label mono small" title={s.filter}>
+                          {s.filter}
+                        </span>
+                        <span className="dk-tree-meta row" style={{ gap: 6 }}>
+                          <Tooltip content={`Requested QoS ${s.qos}, broker granted QoS ${s.granted}`}>
+                            <span>q{s.granted}</span>
+                          </Tooltip>
+                          <span className="dk-tree-count" title="Messages in the list">
+                            {counts[i].toLocaleString()}
+                          </span>
+                        </span>
+                        <IconButton
+                          label={`Unsubscribe ${s.filter}`}
+                          size="sm"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            unsubscribe(s.filter);
+                          }}
+                        >
+                          <X size={12} />
+                        </IconButton>
+                      </div>
+                    );
+                  })}
+                  {subs.length === 0 && <EmptyState size="sm" title="No subscriptions" description="Subscribe to # to see everything the account may read." />}
                 </div>
-              ))}
-              {subs.length === 0 && <EmptyState title="No subscriptions" description="Subscribe to # to see everything the account may read." />}
+                <TopicTree root={tree} scopePath={scope?.kind === "node" ? scope.path : null} onPick={(path) => setScope(path ? { kind: "node", path } : null)} />
+              </Split>
             </div>
           </>
         ) : (
@@ -289,8 +330,19 @@ export default function MqttModule() {
           <div className="col fill" style={{ gap: 0 }}>
             <div className="row" style={{ padding: "6px 10px", gap: 8, borderBottom: "1px solid var(--border-subtle)" }}>
               <div className="grow">
-                <Input icon={<Search size={13} />} mono size="sm" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter topics: text, or a filter like devices/+/events/#" aria-label="Filter topics" />
+                <Input icon={<Search size={13} />} mono size="sm" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} placeholder="Search topic or payload, or a filter like devices/+/events/#" aria-label="Search messages" />
               </div>
+              {scope && (
+                <span className="dk-badge row" data-tone="accent" style={{ gap: 4, maxWidth: 280 }} data-testid="mqtt-scope">
+                  <Filter size={11} />
+                  <span className="mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }} title={scope.kind === "sub" ? scope.filter : `${scope.path}/…`}>
+                    {scope.kind === "sub" ? scope.filter : `${scope.path}/…`}
+                  </span>
+                  <button className="dk-crumb" style={{ padding: 0, display: "inline-grid" }} aria-label="Show all topics" onClick={() => setScope(null)}>
+                    <X size={11} />
+                  </button>
+                </span>
+              )}
               <Button size="sm" icon={paused ? <Play size={12} /> : <Pause size={12} />} onClick={() => setPause(!paused)} data-testid="mqtt-pause">
                 {paused ? `Resume${held ? ` (${held} held)` : ""}` : "Pause"}
               </Button>
@@ -304,26 +356,55 @@ export default function MqttModule() {
                   {rows.length ? (
                     <DataGrid columns={COLUMNS} rows={rows} selectedRow={selectedRow} onSelectRow={(i) => setSel(shown[i]?.seq ?? null)} ariaLabel="MQTT messages" />
                   ) : (
-                    <EmptyState size="sm" title={paused ? "Paused" : msgs.length ? "No message matches the filter" : subs.length ? "Waiting for messages…" : "Subscribe to a topic filter first"} />
+                    <EmptyState size="sm" title={paused ? "Paused" : msgs.length ? "No message matches the search or the selected topic" : subs.length ? "Waiting for messages…" : "Subscribe to a topic filter first"} />
                   )}
                 </div>
                 <div style={{ overflow: "auto", height: "100%", borderLeft: "1px solid var(--border-subtle)" }} data-testid="mqtt-detail">
-                  {selected ? (
+                  {selected && shownPayload ? (
                     <div className="col" style={{ gap: 8, padding: 10 }}>
-                      <span className="mono small dk-selectable" style={{ wordBreak: "break-all" }}>
-                        {selected.topic}
-                      </span>
+                      <div className="row" style={{ gap: 6, alignItems: "flex-start" }}>
+                        <span className="mono small dk-selectable grow" style={{ wordBreak: "break-all" }}>
+                          {selected.topic}
+                        </span>
+                        <IconButton label="Copy topic" size="sm" onClick={() => navigator.clipboard.writeText(selected.topic).then(() => flashStatus("Topic copied"))}>
+                          <Copy size={12} />
+                        </IconButton>
+                      </div>
                       <div className="row small" style={{ flexWrap: "wrap", gap: 6 }}>
                         <Badge>QoS {selected.qos}</Badge>
                         {selected.retain && <Badge tone="info">retained</Badge>}
                         {selected.dup && <Badge tone="warning">duplicate</Badge>}
-                        {selected.binary && <Badge tone="warning">binary (base64)</Badge>}
+                        {selected.binary && <Badge tone="warning">binary</Badge>}
                         {selected.truncated && <Badge tone="warning">truncated</Badge>}
                         <span className="muted">
                           {formatBytes(selected.size)} · {new Date(selected.atMs).toISOString()}
                         </span>
                       </div>
-                      {parsed !== undefined ? <JsonViewer value={parsed} /> : <pre className="mono small dk-selectable" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all", margin: 0 }}>{selected.payload}</pre>}
+                      <div className="row" style={{ gap: 6 }}>
+                        <Segmented
+                          size="sm"
+                          value={format}
+                          onChange={setFormat}
+                          options={[
+                            { value: "auto", label: "Auto" },
+                            { value: "json", label: "JSON" },
+                            { value: "text", label: "Text" },
+                            { value: "hex", label: "Hex" },
+                            { value: "base64", label: "Base64" },
+                          ]}
+                          ariaLabel="Payload format"
+                        />
+                        <span className="grow" />
+                        <IconButton
+                          label="Copy payload"
+                          size="sm"
+                          onClick={() => navigator.clipboard.writeText(shownPayload.json !== undefined ? JSON.stringify(shownPayload.json, null, 2) : shownPayload.text).then(() => flashStatus("Payload copied"))}
+                        >
+                          <Copy size={12} />
+                        </IconButton>
+                      </div>
+                      {shownPayload.error && <Callout tone="warning">{shownPayload.error}: showing the text.</Callout>}
+                      {shownPayload.json !== undefined ? <JsonViewer value={shownPayload.json} /> : <pre className="mono small dk-selectable" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all", margin: 0 }}>{shownPayload.text}</pre>}
                     </div>
                   ) : (
                     <EmptyState size="sm" title="Select a message" />
@@ -340,7 +421,7 @@ export default function MqttModule() {
 
   return (
     <div className="fill">
-      <Split id="mqtt-main" sizes={["26%", "74%"]} minSizes={["16%", "40%"]}>
+      <Split id="mqtt-main" sizes={["28%", "72%"]} minSizes={["16%", "40%"]}>
         {left}
         {right}
       </Split>
@@ -357,6 +438,76 @@ export default function MqttModule() {
           }}
         />
       )}
+    </div>
+  );
+}
+
+/** Topics grouped by "/", with message counts and the newest value per topic (MQTT Explorer); picking a node narrows the list to its subtree. */
+function TopicTree({ root, scopePath, onPick }: { root: TopicNode; scopePath: string | null; onPick: (path: string | null) => void }) {
+  const [query, setQuery] = useState("");
+  // Explicit open/closed per path; anything not toggled yet is open down to the fourth level.
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const open = (path: string, depth: number) => toggled[path] ?? depth < 3;
+  const rows = useMemo(() => visibleTopicRows(root, query, open), [root, query, toggled]); // eslint-disable-line react-hooks/exhaustive-deps
+  const LIMIT = 2000;
+  return (
+    <div className="col fill" style={{ gap: 0, borderTop: "1px solid var(--border-subtle)" }}>
+      <div className="row" style={{ padding: "6px 8px", gap: 6 }}>
+        <FolderTree size={13} className="muted" />
+        <span className="small" style={{ fontWeight: 500 }}>
+          Topics
+        </span>
+        <span className="small muted">{root.children.size ? `${root.count.toLocaleString()} msgs` : ""}</span>
+        <div className="grow" style={{ minWidth: 60 }}>
+          <Input size="sm" icon={<Search size={12} />} value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setQuery("")} placeholder="Find topic" aria-label="Find topic in tree" />
+        </div>
+      </div>
+      <div className="grow" style={{ overflow: "auto", padding: "0 4px 4px" }} data-testid="mqtt-tree" role="tree" aria-label="Topic tree">
+        {rows.slice(0, LIMIT).map((n) => {
+          const isOpen = query.trim() ? true : open(n.path, n.depth);
+          const on = scopePath === n.path;
+          return (
+            <div
+              key={n.path}
+              className="dk-tree-row"
+              role="treeitem"
+              aria-level={n.depth + 1}
+              aria-expanded={n.children.size ? isOpen : undefined}
+              aria-selected={on}
+              tabIndex={0}
+              data-path={n.path}
+              style={{ paddingLeft: 4 + n.depth * 12 }}
+              title={n.path}
+              onClick={() => onPick(on ? null : n.path)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") onPick(on ? null : n.path);
+                else if ((e.key === "ArrowRight" || e.key === "ArrowLeft") && n.children.size) setToggled((t) => ({ ...t, [n.path]: e.key === "ArrowRight" }));
+              }}
+            >
+              <span
+                className="dk-tree-twisty"
+                aria-hidden
+                onClick={(e) => {
+                  if (!n.children.size) return;
+                  e.stopPropagation();
+                  setToggled((t) => ({ ...t, [n.path]: !isOpen }));
+                }}
+              >
+                {n.children.size > 0 && <ChevronRight size={12} style={{ transform: isOpen ? "rotate(90deg)" : undefined, transition: "transform var(--dur-fast)" }} />}
+              </span>
+              <span className="mono small" style={{ flex: "none", maxWidth: "60%", overflow: "hidden", textOverflow: "ellipsis" }}>
+                {n.name || "(empty)"}
+              </span>
+              {n.last && <span className="dk-tree-preview grow">= {preview(n.last, 80)}</span>}
+              <span className="dk-tree-count" style={{ marginLeft: "auto" }} title={`${n.count} message(s) here and below${n.children.size ? `, ${n.children.size} sub-topic(s)` : ""}`}>
+                {n.count.toLocaleString()}
+              </span>
+            </div>
+          );
+        })}
+        {rows.length > LIMIT && <div className="small muted" style={{ padding: 8 }}>{(rows.length - LIMIT).toLocaleString()} more: narrow with the search.</div>}
+        {rows.length === 0 && <EmptyState size="sm" title={query.trim() ? "No topic matches" : "No messages yet"} />}
+      </div>
     </div>
   );
 }

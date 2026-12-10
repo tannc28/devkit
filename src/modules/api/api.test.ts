@@ -3,7 +3,7 @@ import { render, variablesIn } from "./template";
 import { parseCurl, shellWords, toCurl } from "./curl";
 import { importOpenApi, importPostman, importAny } from "./importers";
 import { envFromYaml, envToYaml, extract, newRequest, paramsFromUrl, requestFromYaml, requestToYaml, urlWithParams } from "./model";
-import { resolveRequest } from "./resolve";
+import { pickActiveEnv, resolveRequest } from "./resolve";
 
 describe("template", () => {
   it("substitutes env vars, nested vars and built-ins", () => {
@@ -183,5 +183,21 @@ describe("environment file variables", () => {
     expect(e.files).toEqual({ token: { path: "~/t.env", key: "SIT" } });
     expect(e.variables.map((v) => v.key)).toEqual(["baseUrl", "token"]);
     expect(envToYaml(e)).toContain("key: SIT");
+  });
+});
+
+describe("pickActiveEnv", () => {
+  it("keeps the current env, honours an explicit 'No environment', else falls back to the first", () => {
+    expect(pickActiveEnv("sit", ["dev", "sit"], false)).toBe("sit");
+    expect(pickActiveEnv(null, ["dev", "sit"], true)).toBeNull();
+    expect(pickActiveEnv(null, ["dev", "sit"], false)).toBe("dev");
+    expect(pickActiveEnv("gone", ["dev"], false)).toBe("dev");
+    expect(pickActiveEnv(null, [], false)).toBeNull();
+  });
+  it("resolves without an environment: built-ins work, env variables stay missing", () => {
+    const r = { ...newRequest(), url: "{{baseUrl}}/x?id={{uuid}}" };
+    const { wire, missing } = resolveRequest(r, {});
+    expect(missing).toEqual(["baseUrl"]);
+    expect(wire.url).not.toContain("{{uuid}}");
   });
 });
