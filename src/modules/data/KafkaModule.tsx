@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Workflow, Plug, Plus, RefreshCw, Send, Download, Radio, Trash2, Users } from "lucide-react";
-import { Badge, Button, Callout, DataGrid, Dialog, EmptyState, Field, IconButton, Input, JsonViewer, KeyValueEditor, Panel, Segmented, Select, Slider, Split, Tabs, Toolbar, toast, Toggle, useRegisterCommands, confirmDialog, type KV } from "../../ds";
+import { Workflow, Plug, Plus, RefreshCw, Send, Download, Radio, Trash2, Users, Search, MoreHorizontal } from "lucide-react";
+import { Badge, Button, Callout, DataGrid, Dialog, EmptyState, Field, IconButton, Input, JsonViewer, KeyValueEditor, Menu, Panel, PanelHeader, Segmented, Select, Slider, Split, StatusDot, Tabs, Toolbar, toast, Toggle, useRegisterCommands, confirmDialog, type KV } from "../../ds";
 import { CodeEditor } from "../../ds/components/code";
 import { errorText, kafka, secrets, uid, type KafkaConfigWire, type KGroup, type KMessage, type KTopic } from "../../lib/ipc";
 import { loadWorkspaceConnections, mergeConnections } from "../../lib/connections";
 import { persisted } from "../../lib/settings";
+import { flashStatus, useModuleStatus } from "../../lib/status";
 
 interface SavedKafka {
   id: string;
@@ -65,34 +66,51 @@ export default function KafkaModule() {
 
   const t = topics.find((x) => x.name === topic);
   const visible = topics.filter((x) => showInternal || !x.internal);
+  useModuleStatus(
+    "kafka",
+    () => ({
+      left: active ? (
+        <>
+          <StatusDot tone={cluster ? "success" : "neutral"} /> {active.name}
+          {cluster ? ` · ${cluster.brokers.length} broker(s)` : " (offline)"}
+        </>
+      ) : (
+        "No connection"
+      ),
+      right: cluster ? [`${visible.length} topics`, ...(t ? [`${t.name}: ${t.messages.toLocaleString()} msgs`] : [])] : [],
+    }),
+    [active?.name, cluster, visible.length, t],
+  );
 
   const left = (
     <Panel>
       <div className="col fill" style={{ gap: 0 }}>
-        <div className="col" style={{ padding: 10, gap: 8, borderBottom: "1px solid var(--border-subtle)" }}>
-          <div className="row">
+        <PanelHeader
+          title={cluster ? `Topics (${visible.length})` : "Topics"}
+          actions={
+            cluster && (
+              <>
+                <IconButton label="Create topic" size="sm" onClick={() => setCreating(true)}>
+                  <Plus size={12} />
+                </IconButton>
+                <IconButton label="Refresh topics" size="sm" onClick={() => loadTopics()}>
+                  <RefreshCw size={12} />
+                </IconButton>
+              </>
+            )
+          }
+        />
+        <div className="row" style={{ padding: 8, gap: 6, borderBottom: "1px solid var(--border-subtle)" }}>
+          <div className="grow" style={{ minWidth: 0 }}>
             <Select value={activeId ?? undefined} onChange={setActiveId} options={conns.map((c) => ({ value: c.id, label: c.name, hint: c.config.bootstrap }))} placeholder="Cluster…" width="100%" ariaLabel="Kafka cluster" />
-            <IconButton label="New connection" onClick={() => setEditing({ id: uid(), name: "Local Kafka", config: { bootstrap: "localhost:9092" } })}>
-              <Plus size={14} />
-            </IconButton>
           </div>
+          <IconButton label="New connection" onClick={() => setEditing({ id: uid(), name: "Local Kafka", config: { bootstrap: "localhost:9092" } })}>
+            <Plus size={14} />
+          </IconButton>
           {active && (
             <Button variant={cluster ? "default" : "primary"} icon={<Plug size={14} />} loading={connecting} onClick={() => connect(active)} data-testid="kafka-connect">
               {cluster ? "Reconnect" : "Connect"}
             </Button>
-          )}
-        </div>
-        <div className="dk-panel-header">
-          <span className="grow">Topics {cluster && `(${visible.length})`}</span>
-          {cluster && (
-            <>
-              <IconButton label="Create topic" size="sm" onClick={() => setCreating(true)}>
-                <Plus size={12} />
-              </IconButton>
-              <IconButton label="Refresh" size="sm" onClick={() => loadTopics()}>
-                <RefreshCw size={12} />
-              </IconButton>
-            </>
           )}
         </div>
         <div className="grow" style={{ overflow: "auto", padding: 4 }} data-testid="kafka-topics">
@@ -121,29 +139,40 @@ export default function KafkaModule() {
       <Toolbar>
         {cluster ? (
           <>
-            <Badge tone="success">{cluster.brokers.length} broker(s)</Badge>
-            <span className="small muted mono">{cluster.brokers.map((b) => b[1]).join(", ")}</span>
+            {t ? <span className="dk-toolbar-title mono">{t.name}</span> : <span className="muted">Pick a topic</span>}
+            {t && <span className="small muted">{t.partitions.length} partition(s) · {t.messages.toLocaleString()} message(s)</span>}
           </>
         ) : (
           <span className="muted">Not connected</span>
         )}
         <span className="grow" />
+        {cluster && <span className="small muted mono" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", maxWidth: 320 }} title="Brokers">{cluster.brokers.map((b) => b[1]).join(", ")}</span>}
         {t && (
-          <IconButton
-            label="Delete topic"
-            onClick={async () => {
-              if (!(await confirmDialog({ title: `Delete topic ${t.name}?`, description: "All its messages are deleted on the cluster.", danger: true, confirmLabel: "Delete topic" }))) return;
-              try {
-                await kafka.deleteTopic(connId, t.name);
-                setTopic(null);
-                setTimeout(() => loadTopics(), 500);
-              } catch (e) {
-                toast.error("Delete failed", errorText(e));
-              }
-            }}
-          >
-            <Trash2 size={14} />
-          </IconButton>
+          <Menu
+            align="end"
+            trigger={
+              <button className="dk-btn" data-variant="ghost" data-size="sm" data-icon-only aria-label="Topic actions">
+                <MoreHorizontal size={14} />
+              </button>
+            }
+            items={[
+              {
+                label: "Delete topic…",
+                danger: true,
+                icon: <Trash2 size={13} />,
+                onSelect: async () => {
+                  if (!(await confirmDialog({ title: `Delete topic ${t.name}?`, description: "All its messages are deleted on the cluster.", danger: true, confirmLabel: "Delete topic" }))) return;
+                  try {
+                    await kafka.deleteTopic(connId, t.name);
+                    setTopic(null);
+                    setTimeout(() => loadTopics(), 500);
+                  } catch (e) {
+                    toast.error("Delete failed", errorText(e));
+                  }
+                },
+              },
+            ]}
+          />
         )}
       </Toolbar>
       <div className="grow" style={{ minHeight: 0 }}>
@@ -153,6 +182,7 @@ export default function KafkaModule() {
           <Tabs
             value={tab}
             onChange={setTab}
+            variant="compact"
             keepMounted
             tabs={[
               { value: "messages", label: "Messages", content: t ? <Messages key={t.name} connId={connId} topic={t} /> : <EmptyState title="Pick a topic" /> },
@@ -196,7 +226,7 @@ export default function KafkaModule() {
           onCreate={async (name, p, r) => {
             try {
               await kafka.createTopic(connId, name, p, r);
-              toast.success(`Created ${name}`);
+              flashStatus(`Created topic ${name}`);
               setCreating(false);
               await loadTopics();
               setTopic(name);
@@ -210,21 +240,26 @@ export default function KafkaModule() {
   );
 }
 
+const LIMITS = ["50", "200", "1000", "5000"];
+
 function Messages({ connId, topic }: { connId: string; topic: KTopic }) {
   const [start, setStart] = useState<"earliest" | "latest" | "offset" | "tail">("tail");
   const [value, setValue] = useState("20");
   const [partition, setPartition] = useState("all");
-  const [max, setMax] = useState(200);
+  const [max, setMax] = useState("200");
   const [msgs, setMsgs] = useState<KMessage[]>([]);
   const [loading, setLoading] = useState(false);
   const [live, setLive] = useState(false);
-  const [sel, setSel] = useState<number | undefined>();
+  const [filter, setFilter] = useState("");
+  const [sel, setSel] = useState<string | undefined>();
+  const [detailTab, setDetailTab] = useState("value");
   const tailId = useRef(uid());
+  const idOf = (m: KMessage) => `${m.partition}:${m.offset}`;
 
   const consume = async () => {
     setLoading(true);
     try {
-      const out = await kafka.consume(connId, { topic: topic.name, partitions: partition === "all" ? null : [Number(partition)], start, value: start === "offset" || start === "tail" ? Number(value) : null, maxMessages: max, timeoutMs: start === "latest" ? 5000 : 4000 });
+      const out = await kafka.consume(connId, { topic: topic.name, partitions: partition === "all" ? null : [Number(partition)], start, value: start === "offset" || start === "tail" ? Number(value) : null, maxMessages: Number(max), timeoutMs: start === "latest" ? 5000 : 4000 });
       setMsgs(out);
       setSel(undefined);
     } catch (e) {
@@ -245,7 +280,10 @@ function Messages({ connId, topic }: { connId: string; topic: KTopic }) {
     consume();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const selected = sel !== undefined ? msgs[sel] : undefined;
+  const needle = filter.trim().toLowerCase();
+  const shown = useMemo(() => (needle ? msgs.filter((m) => (m.key ?? "").toLowerCase().includes(needle) || (m.value ?? "").toLowerCase().includes(needle)) : msgs), [msgs, needle]);
+  const selIndex = sel === undefined ? -1 : shown.findIndex((m) => idOf(m) === sel);
+  const selected = selIndex >= 0 ? shown[selIndex] : undefined;
   const parsed = useMemo(() => {
     try {
       return selected?.value ? JSON.parse(selected.value) : undefined;
@@ -254,10 +292,62 @@ function Messages({ connId, topic }: { connId: string; topic: KTopic }) {
     }
   }, [selected]);
 
+  const detail = selected ? (
+    <Tabs
+      value={detailTab}
+      onChange={setDetailTab}
+      variant="compact"
+      tabs={[
+        {
+          value: "value",
+          label: "Value",
+          content: (
+            <div style={{ padding: 10 }} data-testid="kafka-detail">
+              {selected.binary && (
+                <div style={{ marginBottom: 8 }}>
+                  <Badge tone="warning">binary (base64)</Badge>
+                </div>
+              )}
+              {parsed !== undefined ? <JsonViewer value={parsed} /> : <pre className="mono small dk-selectable" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all", margin: 0 }}>{selected.value}</pre>}
+            </div>
+          ),
+        },
+        {
+          value: "headers",
+          label: "Headers",
+          count: selected.headers.length,
+          content: selected.headers.length ? (
+            <KvTable rows={selected.headers.map(([k, v]) => [k, v])} />
+          ) : (
+            <EmptyState size="sm" title="No headers" />
+          ),
+        },
+        {
+          value: "meta",
+          label: "Metadata",
+          content: (
+            <KvTable
+              rows={[
+                ["partition", String(selected.partition)],
+                ["offset", String(selected.offset)],
+                ["timestamp", selected.timestamp ? new Date(selected.timestamp).toISOString() : "—"],
+                ["key", selected.key ?? "(null)"],
+                ["size", `${selected.size} B`],
+              ]}
+            />
+          ),
+        },
+      ]}
+    />
+  ) : (
+    <EmptyState size="sm" title="Select a message" />
+  );
+
   return (
     <div className="col fill" style={{ gap: 0 }}>
-      <div className="row" style={{ padding: 10, gap: 10, borderBottom: "1px solid var(--border-subtle)", flexWrap: "wrap" }}>
+      <div className="row" style={{ padding: "6px 10px", gap: 8, borderBottom: "1px solid var(--border-subtle)", minWidth: 0 }}>
         <Segmented
+          size="sm"
           value={start}
           onChange={setStart}
           options={[
@@ -268,55 +358,56 @@ function Messages({ connId, topic }: { connId: string; topic: KTopic }) {
           ]}
           ariaLabel="Start position"
         />
-        {(start === "offset" || start === "tail") && <Input mono size="sm" style={{ width: 90 }} value={value} onChange={(e) => setValue(e.target.value)} aria-label={start === "offset" ? "Offset" : "Messages per partition"} />}
-        <Select size="sm" width={130} value={partition} onChange={setPartition} options={[{ value: "all", label: "All partitions" }, ...topic.partitions.map((p) => ({ value: String(p.id), label: `Partition ${p.id}`, hint: `${p.low}–${p.high}` }))]} ariaLabel="Partition" />
-        <div style={{ width: 150 }} className="row">
-          <span className="small muted">max {max}</span>
-          <Slider value={max} min={10} max={2000} step={10} onChange={setMax} ariaLabel="Max messages" />
-        </div>
+        {(start === "offset" || start === "tail") && <Input mono size="sm" style={{ width: 64 }} value={value} onChange={(e) => setValue(e.target.value)} aria-label={start === "offset" ? "Offset" : "Messages per partition"} />}
+        <Select size="sm" width={124} value={partition} onChange={setPartition} options={[{ value: "all", label: "All partitions" }, ...topic.partitions.map((p) => ({ value: String(p.id), label: `Partition ${p.id}`, hint: `${p.low}–${p.high}` }))]} ariaLabel="Partition" />
         <Button size="sm" variant="primary" icon={<Download size={12} />} loading={loading} onClick={consume} data-testid="kafka-consume">
           Consume
         </Button>
-        <Toggle checked={live} onChange={setLive} label={<span className="row small" style={{ gap: 4 }}><Radio size={12} style={{ color: live ? "var(--danger)" : undefined }} /> Live tail</span>} />
-        <span className="grow" />
-        <span className="small muted">{msgs.length} message(s)</span>
+        <div className="grow" style={{ minWidth: 120 }}>
+          <Input size="sm" icon={<Search size={12} />} value={filter} onChange={(e) => setFilter(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setFilter("")} placeholder="Filter key or value" aria-label="Filter messages" />
+        </div>
+        <span className="small muted" style={{ whiteSpace: "nowrap" }}>
+          {needle ? `${shown.length} of ${msgs.length}` : `${msgs.length} message(s)`}
+        </span>
+        <Select size="sm" width={86} value={max} onChange={setMax} options={LIMITS.map((l) => ({ value: l, label: `Limit ${l}` }))} ariaLabel="Message limit" />
+        <Toggle checked={live} onChange={setLive} label={<span className="row small" style={{ gap: 4, whiteSpace: "nowrap" }}><Radio size={12} style={{ color: live ? "var(--danger)" : undefined }} /> Live tail</span>} />
       </div>
       <div className="grow" style={{ minHeight: 0 }}>
-        <Split id="kafka-msgs" orientation="vertical" sizes={["62%", "38%"]}>
-          {msgs.length ? (
+        <Split id="kafka-msgs" sizes={["64%", "36%"]} minSizes={["30%", "20%"]}>
+          {shown.length ? (
             <DataGrid
               columns={[{ name: "partition" }, { name: "offset" }, { name: "timestamp" }, { name: "key" }, { name: "value" }, { name: "size" }]}
-              rows={msgs.map((m) => [m.partition, m.offset, m.timestamp ? new Date(m.timestamp).toISOString() : null, m.key, m.value, m.size])}
-              selectedRow={sel}
-              onSelectRow={setSel}
+              rows={shown.map((m) => [m.partition, m.offset, m.timestamp ? new Date(m.timestamp).toISOString() : null, m.key, m.value, m.size])}
+              selectedRow={selIndex >= 0 ? selIndex : undefined}
+              onSelectRow={(i) => setSel(shown[i] ? idOf(shown[i]) : undefined)}
               ariaLabel="Messages"
             />
           ) : (
-            <EmptyState title={loading ? "Reading…" : "No messages"} description="Change the start position or produce one." />
+            <EmptyState size="sm" title={loading ? "Reading…" : msgs.length ? "No message matches the filter" : "No messages. Change the start position or produce one."} />
           )}
-          <div style={{ overflow: "auto", height: "100%" }}>
-            {selected ? (
-              <div className="col" style={{ gap: 8, padding: 10 }}>
-                <div className="row small" style={{ flexWrap: "wrap" }}>
-                  <Badge>p{selected.partition}</Badge>
-                  <Badge>offset {selected.offset}</Badge>
-                  {selected.key && <span className="mono">key: {selected.key}</span>}
-                  {selected.binary && <Badge tone="warning">binary (base64)</Badge>}
-                  {selected.headers.map(([k, v]) => (
-                    <Badge key={k} tone="info">
-                      {k}={v}
-                    </Badge>
-                  ))}
-                </div>
-                {parsed !== undefined ? <JsonViewer value={parsed} /> : <pre className="mono small dk-selectable" style={{ whiteSpace: "pre-wrap", margin: 0 }}>{selected.value}</pre>}
-              </div>
-            ) : (
-              <EmptyState title="Select a message" />
-            )}
+          <div className="fill" style={{ borderLeft: "1px solid var(--border-subtle)", height: "100%" }}>
+            {detail}
           </div>
         </Split>
       </div>
     </div>
+  );
+}
+
+function KvTable({ rows }: { rows: [string, string][] }) {
+  return (
+    <table className="mono small" style={{ borderCollapse: "collapse", width: "100%" }}>
+      <tbody>
+        {rows.map(([k, v], i) => (
+          <tr key={i} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+            <td style={{ padding: "5px 12px", color: "var(--syntax-key)", whiteSpace: "nowrap", verticalAlign: "top" }}>{k}</td>
+            <td style={{ padding: "5px 12px", wordBreak: "break-all" }} className="dk-selectable">
+              {v}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -332,7 +423,7 @@ function Produce({ connId, topic, onSent }: { connId: string; topic: KTopic; onS
     try {
       const r = await kafka.produce(connId, { topic: topic.name, partition: partition === "auto" ? null : Number(partition), key, value, headers: headers.filter((h) => h.enabled && h.key).map((h) => [h.key, h.value]) });
       setLast(r);
-      toast.success("Produced", `partition ${r.partition}, offset ${r.offset}`);
+      flashStatus(`Produced to partition ${r.partition}, offset ${r.offset}`);
       onSent();
     } catch (e) {
       toast.error("Produce failed", errorText(e));
@@ -405,8 +496,8 @@ function Groups({ groups, onRefresh }: { groups: KGroup[] | null; onRefresh: () 
                 <span className="grow" />
                 <b>total lag {g.totalLag.toLocaleString()}</b>
               </div>
-              <div className="grow" style={{ minHeight: 0 }}>
-                <DataGrid columns={[{ name: "topic" }, { name: "partition" }, { name: "committed" }, { name: "high" }, { name: "lag" }]} rows={g.offsets.map((o) => [o.topic, o.partition, o.committed, o.high, o.lag])} ariaLabel="Group offsets" />
+              <div className="grow" style={{ minHeight: 0, overflow: "auto" }}>
+                <LagTable offsets={g.offsets} />
               </div>
             </div>
           ) : (
@@ -521,5 +612,41 @@ function KafkaConnDialog({ conn, onClose, onSave }: { conn: SavedKafka; onClose:
         )}
       </div>
     </Dialog>
+  );
+}
+
+/** Committed offsets per partition, with the lag drawn as a bar scaled to the largest lag in the group. */
+function LagTable({ offsets }: { offsets: KGroup["offsets"] }) {
+  const maxLag = Math.max(1, ...offsets.map((o) => o.lag));
+  return (
+    <table className="dk-lag-table" aria-label="Group offsets">
+      <thead>
+        <tr>
+          <th>topic</th>
+          <th className="num">partition</th>
+          <th className="num">committed</th>
+          <th className="num">high</th>
+          <th style={{ width: "40%" }}>lag</th>
+        </tr>
+      </thead>
+      <tbody>
+        {offsets.map((o) => (
+          <tr key={`${o.topic}:${o.partition}`}>
+            <td className="mono">{o.topic}</td>
+            <td className="num">{o.partition}</td>
+            <td className="num">{o.committed}</td>
+            <td className="num">{o.high}</td>
+            <td>
+              <div className="dk-lag">
+                <div className="dk-lag-track">
+                  <div className="dk-lag-bar" data-zero={o.lag === 0 || undefined} style={{ width: `${(o.lag / maxLag) * 100}%` }} />
+                </div>
+                <span className="num">{o.lag.toLocaleString()}</span>
+              </div>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }

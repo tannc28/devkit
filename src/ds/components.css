@@ -227,6 +227,24 @@
 .dk-select-trigger:hover {
   border-color: var(--border-strong);
 }
+.dk-select-trigger[data-variant="ghost"] {
+  background: transparent;
+  border-color: transparent;
+  min-width: 0;
+}
+.dk-select-trigger[data-variant="ghost"]:hover {
+  background: var(--bg-hover);
+  border-color: transparent;
+}
+.dk-combobox-footer {
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+}
+.dk-combobox-footer .dk-btn {
+  justify-content: flex-start;
+}
 .dk-select-trigger[data-size="sm"] {
   height: var(--control-sm);
   font-size: var(--text-sm);
@@ -325,6 +343,7 @@
   border: 1px solid var(--border-subtle);
 }
 .dk-segmented button {
+  white-space: nowrap;
   height: 24px;
   padding: 0 var(--space-4);
   border: 0;
@@ -337,6 +356,15 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+}
+.dk-segmented[data-size="sm"] {
+  padding: 1px;
+  gap: 1px;
+}
+.dk-segmented[data-size="sm"] button {
+  height: 20px;
+  padding: 0 var(--space-3);
+  font-size: var(--text-xs);
 }
 .dk-segmented button:hover {
   color: var(--text-primary);
@@ -515,6 +543,26 @@
 .dk-tab-close:hover {
   background: var(--bg-active);
   color: var(--text-primary);
+}
+.dk-tabs[data-variant="header"] > .dk-tabs-row {
+  height: 36px;
+  background: var(--bg-sidebar);
+}
+.dk-tabs[data-variant="header"] > .dk-tabs-row .dk-tab {
+  height: 36px;
+  font-size: var(--text-sm);
+  padding: 0 var(--space-4);
+}
+.dk-tabs[data-variant="compact"] > .dk-tabs-row {
+  height: 34px;
+}
+.dk-tabs[data-variant="compact"] > .dk-tabs-row .dk-tab {
+  height: 34px;
+  padding: 0 var(--space-4);
+  font-size: var(--text-sm);
+}
+.dk-tabs-actions {
+  flex: none;
 }
 .dk-tabpanel {
   flex: 1;
@@ -979,16 +1027,19 @@
   bottom: calc(var(--statusbar-h) + var(--space-6));
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
-  width: 340px;
+  align-items: flex-end;
+  gap: var(--space-3);
+  max-width: 360px;
   pointer-events: none;
 }
 .dk-toast {
   pointer-events: auto;
   display: flex;
-  gap: var(--space-4);
-  align-items: flex-start;
-  padding: var(--space-5) var(--space-5);
+  gap: var(--space-3);
+  align-items: center;
+  max-width: 360px;
+  min-height: 32px;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
   background: var(--bg-raised);
   border: 1px solid var(--border-default);
   border-left: 3px solid var(--info);
@@ -1011,13 +1062,22 @@
 .dk-toast[data-tone="warning"] {
   border-left-color: var(--warning);
 }
+.dk-toast-text {
+  min-width: 0;
+  flex: 1;
+}
+.dk-toast-title,
+.dk-toast-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .dk-toast-title {
-  font-weight: var(--weight-semibold);
+  font-weight: var(--weight-medium);
 }
 .dk-toast-desc {
   color: var(--text-secondary);
-  font-size: var(--text-sm);
-  word-break: break-word;
+  font-size: var(--text-xs);
 }
 
 /* ================= Tooltip ================= */
@@ -1106,7 +1166,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-4);
-  min-height: 38px;
+  min-height: 36px;
   padding: var(--space-2) var(--space-5);
   border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -1137,7 +1197,20 @@
 .dk-statusbar-item {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-3);
+  min-width: 0;
+  white-space: nowrap;
+}
+.dk-statusbar-item[data-strong] {
+  color: var(--text-secondary);
+}
+.dk-statusbar-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border-default);
+}
+.dk-statusbar-flash {
+  color: var(--success);
 }
 .dk-panel {
   display: flex;
@@ -1150,15 +1223,39 @@
 .dk-panel-header {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
-  height: 34px;
-  padding: 0 var(--space-4) 0 var(--space-5);
+  gap: var(--space-3);
+  height: 36px;
+  padding: 0 var(--space-3) 0 var(--space-5);
   border-bottom: 1px solid var(--border-subtle);
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
   color: var(--text-muted);
   background: var(--bg-sidebar);
   flex: none;
+}
+.dk-panel-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.dk-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--border-strong);
+}
+.dk-dot[data-tone="success"] {
+  background: var(--success);
+}
+.dk-dot[data-tone="warning"] {
+  background: var(--warning);
+}
+.dk-dot[data-tone="danger"] {
+  background: var(--danger);
 }
 .dk-panel-body {
   flex: 1;
@@ -1295,6 +1392,15 @@
   text-align: center;
   color: var(--text-muted);
 }
+.dk-empty[data-size="sm"] {
+  gap: var(--space-3);
+  min-height: 0;
+  padding: var(--space-6);
+  font-size: var(--text-sm);
+}
+.dk-empty[data-size="sm"] > svg {
+  color: var(--text-disabled);
+}
 .dk-empty-icon {
   display: grid;
   place-items: center;
@@ -1372,4 +1478,142 @@
 .dk-kv [data-disabled="true"] input {
   color: var(--text-disabled);
   text-decoration: line-through;
+}
+
+/* ================= Request bar (kind · method · URL · Send in one control) ================= */
+.dk-reqbar {
+  display: flex;
+  align-items: stretch;
+  flex: 1;
+  min-width: 0;
+  height: var(--control-lg);
+  background: var(--bg-sunken);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  transition: border-color var(--dur-fast);
+}
+.dk-reqbar:focus-within {
+  border-color: var(--accent);
+}
+.dk-reqbar > .dk-select-trigger {
+  height: 100%;
+  border-radius: 0;
+  border-right: 1px solid var(--border-subtle);
+  flex: none;
+}
+.dk-reqbar > .dk-select-trigger:first-child {
+  border-radius: var(--radius-md) 0 0 var(--radius-md);
+}
+.dk-reqbar > .dk-input {
+  flex: 1;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.dk-reqbar > .dk-btn {
+  height: calc(100% + 2px);
+  margin: -1px -1px -1px 0;
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+
+/* ================= Pill group (compact meta: 200 OK · 6.7 ms · 54 B) ================= */
+.dk-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: var(--text-xs);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.dk-pills > .dk-pill-sep {
+  color: var(--text-disabled);
+}
+
+/* The response tab row holds tabs, the body-view switch and the meta pills: drop the least useful pill first. */
+.dk-response-tabs {
+  container-type: inline-size;
+}
+@container (max-width: 600px) {
+  .dk-response-tabs .dk-pill-optional {
+    display: none;
+  }
+}
+
+/* ================= Results footer + pending-changes bar (under a data grid) ================= */
+.dk-results-footer {
+  flex: none;
+  gap: var(--space-3);
+  height: 30px;
+  padding: 0 var(--space-3) 0 var(--space-5);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.dk-pending-bar {
+  flex: none;
+  gap: var(--space-4);
+  height: 36px;
+  padding: 0 var(--space-3) 0 var(--space-5);
+  border-top: 1px solid var(--warning);
+  background: var(--warning-subtle);
+}
+
+/* ================= Lag table (consumer group offsets with inline bars) ================= */
+.dk-lag-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+.dk-lag-table th {
+  position: sticky;
+  top: 0;
+  height: 30px;
+  padding: 0 var(--space-5);
+  text-align: left;
+  font-weight: var(--weight-medium);
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-default);
+}
+.dk-lag-table td {
+  height: 26px;
+  padding: 0 var(--space-5);
+  border-bottom: 1px solid var(--border-subtle);
+  white-space: nowrap;
+}
+.dk-lag-table .num {
+  text-align: right;
+  font-family: var(--font-mono);
+}
+.dk-lag {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+}
+.dk-lag .num {
+  min-width: 48px;
+}
+.dk-lag-track {
+  flex: 1;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+.dk-lag-bar {
+  height: 100%;
+  min-width: 2px;
+  border-radius: var(--radius-full);
+  background: var(--warning);
+}
+.dk-lag-bar[data-zero] {
+  min-width: 0;
+  background: var(--success);
 }

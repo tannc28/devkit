@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { RadioTower, Plug, Plus, Pencil, Pause, Play, Trash2, X, Send, Search, ShieldCheck, Unplug, FolderOpen } from "lucide-react";
+import { RadioTower, Plug, Plus, Pencil, Pause, Play, Trash2, X, Send, Search, ShieldCheck, Unplug, FolderOpen, ChevronDown, ChevronUp } from "lucide-react";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
-import { Badge, Button, Callout, DataGrid, Dialog, EmptyState, Field, IconButton, Input, JsonViewer, Panel, Segmented, Select, Split, Tabs, Toolbar, toast, Toggle, Tooltip, useRegisterCommands, type GridColumn } from "../../ds";
+import { Badge, Button, Callout, DataGrid, Dialog, EmptyState, Field, IconButton, Input, JsonViewer, Panel, PanelHeader, Segmented, Select, Split, StatusDot, Toolbar, toast, Toggle, Tooltip, useRegisterCommands, type GridColumn } from "../../ds";
 import { CodeEditor } from "../../ds/components/code";
 import { errorText, mqtt, secrets, uid, type MqttConfigWire, type MqttEvent } from "../../lib/ipc";
 import { loadWorkspaceConnections, mergeConnections } from "../../lib/connections";
 import { persisted } from "../../lib/settings";
+import { useModuleStatus } from "../../lib/status";
 import { appendCapped, clock, filterError, formatBytes, jsonPayload, preview, topicMatches, topicQuery, type Received } from "./mqtt";
 
 interface SavedMqtt {
@@ -26,11 +27,11 @@ const store = persisted<SavedMqtt[]>("devkit.mqtt.connections", []);
 const KEEP = 10_000;
 const COLUMNS: GridColumn[] = [
   { name: "time", width: 104 },
-  { name: "topic", width: 340 },
+  { name: "topic", width: 260 },
   { name: "qos", width: 52 },
   { name: "retained", width: 76 },
   { name: "size", width: 78 },
-  { name: "payload", width: 640 },
+  { name: "payload", width: 320 },
 ];
 const fresh = (): SavedMqtt => ({ id: uid(), name: "Local broker", config: { host: "127.0.0.1", port: 1883 } });
 
@@ -51,7 +52,7 @@ export default function MqttModule() {
   const [paused, setPaused] = useState(false);
   const [query, setQuery] = useState("");
   const [sel, setSel] = useState<number | null>(null);
-  const [tab, setTab] = useState("messages");
+  const [liveId, setLiveId] = useState<string | null>(null);
   const [now, setNow] = useState(Date.now());
   const seq = useRef(0);
   const total = useRef(0);
@@ -86,6 +87,7 @@ export default function MqttModule() {
     connIdRef.current = null;
     generation.current++; // late events from the closed connection are dropped
     setStatus({ state: "off" });
+    setLiveId(null);
     setSubs([]);
     if (id) await mqtt.disconnect(id).catch(() => {});
   };
@@ -102,6 +104,7 @@ export default function MqttModule() {
     try {
       const info = await mqtt.connect(id, c.config, (e) => gen === generation.current && onEvent(e));
       connIdRef.current = id;
+      setLiveId(c.id);
       setStatus({ state: "on", ...info });
     } catch (e) {
       setStatus({ state: "off" });
@@ -172,35 +175,52 @@ export default function MqttModule() {
   const counts = useMemo(() => subs.map((s) => msgs.reduce((n, m) => n + (topicMatches(s.filter, m.topic) ? 1 : 0), 0)), [subs, msgs]);
   const rate = useMemo(() => msgs.reduce((n, m) => n + (m.atMs > now - 5000 ? 1 : 0), 0) / 5, [msgs, now]);
   const readOnly = (status.state === "on" || status.state === "retrying") && status.readOnly;
+  const liveConn = conns.find((c) => c.id === liveId);
+  useModuleStatus(
+    "mqtt",
+    () => ({
+      left: liveConn ? (
+        <>
+          <StatusDot tone={status.state === "retrying" ? "warning" : "success"} /> {liveConn.name}
+          {status.state === "retrying" ? " (reconnecting)" : ""}
+        </>
+      ) : status.state === "connecting" ? (
+        "Connecting…"
+      ) : (
+        <>
+          <StatusDot /> Not connected
+        </>
+      ),
+      right: live ? [<span data-testid="mqtt-count">{`${shown.length.toLocaleString()} shown · ${total.current.toLocaleString()} received · ${rate.toFixed(1)}/s`}</span>] : [],
+    }),
+    [liveConn?.name, status.state, live, shown.length, msgs.length, rate],
+  );
 
   const left = (
     <Panel>
       <div className="col fill" style={{ gap: 0 }}>
-        <div className="col" style={{ padding: 10, gap: 8, borderBottom: "1px solid var(--border-subtle)" }}>
-          <div className="row">
+        <PanelHeader title={live ? `Subscriptions (${subs.length})` : "Subscriptions"} />
+        <div className="row" style={{ padding: 8, gap: 4, borderBottom: "1px solid var(--border-subtle)" }}>
+          <div className="grow" style={{ minWidth: 0 }}>
             <Select value={activeId ?? undefined} onChange={setActiveId} options={conns.map((c) => ({ value: c.id, label: c.name, hint: c.config.host }))} placeholder="Broker…" width="100%" ariaLabel="MQTT connection" />
-            <IconButton label="Edit connection" disabled={!active} onClick={() => active && setEditing(structuredClone(active))}>
-              <Pencil size={13} />
-            </IconButton>
-            <IconButton label="New connection" onClick={() => setEditing(fresh())}>
-              <Plus size={14} />
-            </IconButton>
           </div>
-          {active && (
-            <div className="row">
-              <Button className="grow" variant={live ? "default" : "primary"} icon={<Plug size={14} />} loading={status.state === "connecting"} onClick={() => connect(active)} data-testid="mqtt-connect">
-                {live ? "Reconnect" : "Connect"}
+          <IconButton label="Edit connection" disabled={!active} onClick={() => active && setEditing(structuredClone(active))}>
+            <Pencil size={13} />
+          </IconButton>
+          <IconButton label="New connection" onClick={() => setEditing(fresh())}>
+            <Plus size={14} />
+          </IconButton>
+          {/* One button: the selected broker is either the live one (disconnect) or not (connect, which switches). */}
+          {active &&
+            (live && liveId === active.id ? (
+              <Button icon={<Unplug size={14} />} onClick={disconnect} data-testid="mqtt-disconnect">
+                Disconnect
               </Button>
-              {live && (
-                <Button icon={<Unplug size={14} />} onClick={disconnect} data-testid="mqtt-disconnect">
-                  Disconnect
-                </Button>
-              )}
-            </div>
-          )}
-        </div>
-        <div className="dk-panel-header">
-          <span className="grow">Subscriptions {live && `(${subs.length})`}</span>
+            ) : (
+              <Button variant="primary" icon={<Plug size={14} />} loading={status.state === "connecting"} onClick={() => connect(active)} data-testid="mqtt-connect">
+                Connect
+              </Button>
+            ))}
         </div>
         {live ? (
           <>
@@ -261,71 +281,58 @@ export default function MqttModule() {
         {status.state === "off" && <span className="muted">Not connected</span>}
         {status.state === "connecting" && <span className="muted">Connecting…</span>}
         <span className="grow" />
-        {live && <span className="small muted" data-testid="mqtt-count">{`${shown.length.toLocaleString()} shown · ${total.current.toLocaleString()} received · ${rate.toFixed(1)}/s`}</span>}
       </Toolbar>
       <div className="grow" style={{ minHeight: 0 }}>
         {!live ? (
           <EmptyState icon={<RadioTower size={20} />} title="Connect to a broker" description="Pick a connection on the left, or add one with +." />
         ) : (
-          <Tabs
-            value={tab}
-            onChange={setTab}
-            keepMounted
-            tabs={[
-              {
-                value: "messages",
-                label: "Messages",
-                count: msgs.length,
-                content: (
-                  <div className="col fill" style={{ gap: 0 }}>
-                    <div className="row" style={{ padding: 8, gap: 8, borderBottom: "1px solid var(--border-subtle)" }}>
-                      <div className="grow">
-                        <Input icon={<Search size={13} />} mono size="sm" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter topics: text, or a filter like devices/+/events/#" aria-label="Filter topics" />
+          <div className="col fill" style={{ gap: 0 }}>
+            <div className="row" style={{ padding: "6px 10px", gap: 8, borderBottom: "1px solid var(--border-subtle)" }}>
+              <div className="grow">
+                <Input icon={<Search size={13} />} mono size="sm" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Filter topics: text, or a filter like devices/+/events/#" aria-label="Filter topics" />
+              </div>
+              <Button size="sm" icon={paused ? <Play size={12} /> : <Pause size={12} />} onClick={() => setPause(!paused)} data-testid="mqtt-pause">
+                {paused ? `Resume${held ? ` (${held} held)` : ""}` : "Pause"}
+              </Button>
+              <Button size="sm" variant="ghost" icon={<Trash2 size={12} />} onClick={clear} data-testid="mqtt-clear">
+                Clear
+              </Button>
+            </div>
+            <div className="grow" style={{ minHeight: 0 }}>
+              <Split id="mqtt-msgs" sizes={["64%", "36%"]} minSizes={["30%", "20%"]}>
+                <div style={{ height: "100%" }} data-testid="mqtt-messages">
+                  {rows.length ? (
+                    <DataGrid columns={COLUMNS} rows={rows} selectedRow={selectedRow} onSelectRow={(i) => setSel(shown[i]?.seq ?? null)} ariaLabel="MQTT messages" />
+                  ) : (
+                    <EmptyState size="sm" title={paused ? "Paused" : msgs.length ? "No message matches the filter" : subs.length ? "Waiting for messages…" : "Subscribe to a topic filter first"} />
+                  )}
+                </div>
+                <div style={{ overflow: "auto", height: "100%", borderLeft: "1px solid var(--border-subtle)" }} data-testid="mqtt-detail">
+                  {selected ? (
+                    <div className="col" style={{ gap: 8, padding: 10 }}>
+                      <span className="mono small dk-selectable" style={{ wordBreak: "break-all" }}>
+                        {selected.topic}
+                      </span>
+                      <div className="row small" style={{ flexWrap: "wrap", gap: 6 }}>
+                        <Badge>QoS {selected.qos}</Badge>
+                        {selected.retain && <Badge tone="info">retained</Badge>}
+                        {selected.dup && <Badge tone="warning">duplicate</Badge>}
+                        {selected.binary && <Badge tone="warning">binary (base64)</Badge>}
+                        {selected.truncated && <Badge tone="warning">truncated</Badge>}
+                        <span className="muted">
+                          {formatBytes(selected.size)} · {new Date(selected.atMs).toISOString()}
+                        </span>
                       </div>
-                      <Button size="sm" icon={paused ? <Play size={12} /> : <Pause size={12} />} onClick={() => setPause(!paused)} data-testid="mqtt-pause">
-                        {paused ? `Resume${held ? ` (${held} held)` : ""}` : "Pause"}
-                      </Button>
-                      <Button size="sm" icon={<Trash2 size={12} />} onClick={clear} data-testid="mqtt-clear">
-                        Clear
-                      </Button>
+                      {parsed !== undefined ? <JsonViewer value={parsed} /> : <pre className="mono small dk-selectable" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all", margin: 0 }}>{selected.payload}</pre>}
                     </div>
-                    <div className="grow" style={{ minHeight: 0 }}>
-                      <Split id="mqtt-msgs" orientation="vertical" sizes={["60%", "40%"]}>
-                        <div style={{ height: "100%" }} data-testid="mqtt-messages">
-                          {rows.length ? (
-                            <DataGrid columns={COLUMNS} rows={rows} selectedRow={selectedRow} onSelectRow={(i) => setSel(shown[i]?.seq ?? null)} ariaLabel="MQTT messages" />
-                          ) : (
-                            <EmptyState title={paused ? "Paused" : msgs.length ? "No message matches the filter" : "Waiting for messages…"} description={subs.length ? undefined : "Subscribe to a topic filter first."} />
-                          )}
-                        </div>
-                        <div style={{ overflow: "auto", height: "100%" }} data-testid="mqtt-detail">
-                          {selected ? (
-                            <div className="col" style={{ gap: 8, padding: 10 }}>
-                              <div className="row small" style={{ flexWrap: "wrap" }}>
-                                <span className="mono dk-selectable">{selected.topic}</span>
-                                <Badge>QoS {selected.qos}</Badge>
-                                {selected.retain && <Badge tone="info">retained</Badge>}
-                                {selected.dup && <Badge tone="warning">duplicate</Badge>}
-                                {selected.binary && <Badge tone="warning">binary (base64)</Badge>}
-                                {selected.truncated && <Badge tone="warning">truncated</Badge>}
-                                <span className="muted">
-                                  {formatBytes(selected.size)} · {new Date(selected.atMs).toISOString()}
-                                </span>
-                              </div>
-                              {parsed !== undefined ? <JsonViewer value={parsed} /> : <pre className="mono small dk-selectable" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all", margin: 0 }}>{selected.payload}</pre>}
-                            </div>
-                          ) : (
-                            <EmptyState title="Select a message" />
-                          )}
-                        </div>
-                      </Split>
-                    </div>
-                  </div>
-                ),
-              },
-              { value: "publish", label: "Publish", icon: <Send size={13} />, content: <Publish connId={connId} readOnly={readOnly} /> },
-            ]}
-          />
+                  ) : (
+                    <EmptyState size="sm" title="Select a message" />
+                  )}
+                </div>
+              </Split>
+            </div>
+            <Publish connId={connId} readOnly={readOnly} />
+          </div>
         )}
       </div>
     </div>
@@ -333,7 +340,7 @@ export default function MqttModule() {
 
   return (
     <div className="fill">
-      <Split id="mqtt-main" sizes={["24%", "76%"]} minSizes={["16%", "40%"]}>
+      <Split id="mqtt-main" sizes={["26%", "74%"]} minSizes={["16%", "40%"]}>
         {left}
         {right}
       </Split>
@@ -388,7 +395,15 @@ function SubscribeBar({ onSubscribe }: { onSubscribe: (filter: string, qos: numb
   );
 }
 
+const COMPOSER_KEY = "devkit.mqtt.composer";
+
+/** Publish composer docked under the message list; collapsed to one row by default, state remembered. */
 function Publish({ connId, readOnly }: { connId: string | null; readOnly: boolean }) {
+  const [open, setOpenState] = useState(() => localStorage.getItem(COMPOSER_KEY) === "1");
+  const setOpen = (o: boolean) => {
+    setOpenState(o);
+    localStorage.setItem(COMPOSER_KEY, o ? "1" : "0");
+  };
   const [topic, setTopic] = useState("devkit/test");
   const [payload, setPayload] = useState('{\n  "id": 1,\n  "event": "created"\n}');
   const [qos, setQos] = useState("1");
@@ -409,41 +424,49 @@ function Publish({ connId, readOnly }: { connId: string | null; readOnly: boolea
     }
   };
   return (
-    <div className="col fill" style={{ padding: 12, gap: 12 }}>
-      {readOnly && (
-        <Callout tone="warning" icon={<ShieldCheck size={14} />}>
-          This connection is read-only: publishing is disabled. Turn off "Read-only" in the connection settings to publish.
-        </Callout>
-      )}
-      <div className="row" style={{ alignItems: "flex-end" }}>
-        <div className="grow">
-          <Field label="Topic" error={topic && bad ? "A publish topic cannot contain + or #" : undefined}>
-            <Input mono value={topic} onChange={(e) => setTopic(e.target.value)} aria-label="Publish topic" />
-          </Field>
-        </div>
-        <Field label="QoS">
-          <Segmented
-            value={qos}
-            onChange={setQos}
-            options={[
-              { value: "0", label: "0" },
-              { value: "1", label: "1" },
-            ]}
-            ariaLabel="Publish QoS"
-          />
-        </Field>
-        <div style={{ paddingBottom: 4 }}>
-          <Toggle checked={retain} onChange={setRetain} label={<span className="small">Retain</span>} />
-        </div>
-        <Button variant="primary" icon={<Send size={14} />} disabled={readOnly || bad} loading={sending} onClick={send} data-testid="mqtt-publish">
+    <section className="col" style={{ gap: 0, borderTop: "1px solid var(--border-default)", flex: "none", background: "var(--bg-sidebar)" }} aria-label="Publish">
+      <div className="row" style={{ height: 36, padding: "0 10px 0 4px", gap: 8 }}>
+        <Button size="sm" variant="ghost" icon={open ? <ChevronDown size={13} /> : <ChevronUp size={13} />} aria-expanded={open} onClick={() => setOpen(!open)} data-testid="mqtt-composer-toggle">
           Publish
         </Button>
+        {open ? (
+          <>
+            <div className="grow" style={{ minWidth: 0 }}>
+              <Input mono size="sm" value={topic} invalid={!!topic && bad} onChange={(e) => setTopic(e.target.value)} aria-label="Publish topic" title={topic && bad ? "A publish topic cannot contain + or #" : undefined} />
+            </div>
+            <Segmented
+              size="sm"
+              value={qos}
+              onChange={setQos}
+              options={[
+                { value: "0", label: "QoS 0" },
+                { value: "1", label: "QoS 1" },
+              ]}
+              ariaLabel="Publish QoS"
+            />
+            <Toggle checked={retain} onChange={setRetain} label={<span className="small">Retain</span>} />
+            <Button size="sm" variant="primary" icon={<Send size={12} />} disabled={readOnly || bad} loading={sending} onClick={send} data-testid="mqtt-publish">
+              Publish
+            </Button>
+          </>
+        ) : (
+          <span className="small muted grow">{readOnly ? "Read-only connection" : "Send a message to a topic"}</span>
+        )}
       </div>
-      {last && <Callout tone="success">Published: {last}</Callout>}
-      <div className="grow" style={{ minHeight: 160 }}>
-        <CodeEditor value={payload} onChange={setPayload} language="json" onRun={send} ariaLabel="Publish payload" />
-      </div>
-    </div>
+      {open && (
+        <div className="col" style={{ gap: 6, padding: "0 10px 10px" }}>
+          {readOnly && (
+            <Callout tone="warning" icon={<ShieldCheck size={14} />}>
+              This connection is read-only: publishing is disabled. Turn off "Read-only" in the connection settings to publish.
+            </Callout>
+          )}
+          {last && <Callout tone="success">Published: {last}</Callout>}
+          <div style={{ height: 118 }}>
+            <CodeEditor value={payload} onChange={setPayload} language="json" onRun={send} ariaLabel="Publish payload" />
+          </div>
+        </div>
+      )}
+    </section>
   );
 }
 

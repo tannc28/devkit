@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { Plus, Trash2, KeyRound, Copy, Upload, FileUp, Download } from "lucide-react";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { Badge, Button, Callout, Chips, confirmDialog, Dialog, Drawer, EmptyState, Field, IconButton, Input, JsonViewer, KeyValueEditor, promptDialog, Segmented, Select, Tabs, Textarea, toast, Toggle, type KV } from "../../ds";
@@ -6,6 +6,7 @@ import { CodeEditor, type CodeLang } from "../../ds/components/code";
 import { errorText, files, http, secrets, type HttpResponseWire, type RtEvent } from "../../lib/ipc";
 import { requestToYaml, slug, type ApiRequest, type BodyType, type Environment, type ExtractAction, type FormField, type SetAction } from "./model";
 import { useApi } from "./store";
+import { flashStatus } from "../../lib/status";
 import { importAny, type ImportedCollection } from "./importers";
 import { fmtBytes } from "./format";
 import { FileInput } from "./FileInput";
@@ -31,7 +32,7 @@ export function RequestEditor({ req, onChange }: { req: ApiRequest; onChange: (p
         : []),
     { value: "actions", label: "Chaining", count: req.pre.length + req.post.length, content: <ActionsEditor req={req} onChange={onChange} /> },
   ];
-  return <Tabs tabs={tabs} value={tabs.some((t) => t.value === tab) ? tab : "params"} onChange={setTab} />;
+  return <Tabs tabs={tabs} value={tabs.some((t) => t.value === tab) ? tab : "params"} onChange={setTab} variant="compact" />;
 }
 
 function AuthEditor({ req, onChange }: { req: ApiRequest; onChange: (p: Partial<ApiRequest>) => void }) {
@@ -242,7 +243,7 @@ function langFor(res: HttpResponseWire): CodeLang {
 type BodyMode = "pretty" | "tree" | "raw" | "preview" | "hex";
 const MODE_LABEL: Record<BodyMode, string> = { pretty: "Pretty", tree: "Tree", raw: "Raw", preview: "Preview", hex: "Hex" };
 
-export function ResponseView({ res, curl }: { res: HttpResponseWire; curl: string }) {
+export function ResponseView({ res, curl, meta }: { res: HttpResponseWire; curl: string; meta?: ReactNode }) {
   const [tab, setTab] = useState("body");
   const [chosen, setChosen] = useState<BodyMode>();
   const lang = langFor(res);
@@ -309,20 +310,23 @@ export function ResponseView({ res, curl }: { res: HttpResponseWire; curl: strin
     <Tabs
       value={tab}
       onChange={setTab}
+      variant="compact"
+      className="dk-response-tabs"
       actions={
-        tab === "body" && (
-          <>
-            {modes.length > 1 && <Segmented value={mode} onChange={setChosen} options={modes.map((m) => ({ value: m, label: MODE_LABEL[m] }))} ariaLabel="Body view" />}
-            {isText && (
-              <IconButton label="Copy body" size="sm" onClick={() => navigator.clipboard.writeText(res.body ?? "").then(() => toast.success("Body copied"))}>
-                <Copy size={13} />
-              </IconButton>
-            )}
+        <>
+          {tab === "body" && modes.length > 1 && <Segmented size="sm" value={mode} onChange={setChosen} options={modes.map((m) => ({ value: m, label: MODE_LABEL[m] }))} ariaLabel="Body view" />}
+          {tab === "body" && isText && (
+            <IconButton label="Copy body" size="sm" onClick={() => navigator.clipboard.writeText(res.body ?? "").then(() => flashStatus("Body copied"))}>
+              <Copy size={13} />
+            </IconButton>
+          )}
+          {tab === "body" && (
             <IconButton label="Save body to file" size="sm" onClick={save} data-testid="save-body">
               <Download size={13} />
             </IconButton>
-          </>
-        )
+          )}
+          {meta}
+        </>
       }
       tabs={[
         { value: "body", label: "Body", content: body },

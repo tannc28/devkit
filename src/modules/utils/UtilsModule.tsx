@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type TextareaHTMLAttributes } from "react";
 import { KeyRound, Binary, Link2, Fingerprint, Clock, Braces, GitCompare, Regex, CalendarClock, Hash, Copy, RefreshCw } from "lucide-react";
 import cronstrue from "cronstrue";
 import { CronExpressionParser } from "cron-parser";
-import { Badge, Button, Callout, Checkbox, Chips, EmptyState, Field, IconButton, Input, JsonViewer, Panel, Segmented, Slider, Split, Textarea, toast, useRegisterCommands } from "../../ds";
+import { Badge, Button, Callout, Checkbox, Chips, EmptyState, Field, IconButton, Input, JsonViewer, Panel, Segmented, Slider, Split, Textarea, toast, Tooltip, useRegisterCommands } from "../../ds";
+import { flashStatus } from "../../lib/status";
 import { CodeEditor, DiffViewer } from "../../ds/components/code";
 import { errorText, hashText } from "../../lib/ipc";
 import { b64decode, b64encode, decodeJwt, formatJson, parseTimestamp, regexMatches, relative, uuidInfo, uuidv7 } from "./tools";
@@ -21,7 +22,19 @@ const TOOLS: { id: ToolId; title: string; icon: ReactNode; hint: string }[] = [
   { id: "hash", title: "Hash", icon: <Hash size={15} />, hint: "MD5, SHA-1/256/384/512, HMAC" },
 ];
 
-const copy = (s: string) => navigator.clipboard.writeText(s).then(() => toast.success("Copied"));
+const copy = (s: string) => navigator.clipboard.writeText(s).then(() => flashStatus("Copied"));
+
+/** A textarea as tall as its content (between 3 lines and `max` px), so three lines never sit in a 230 px box. */
+function GrowTextarea({ max = 320, ...props }: TextareaHTMLAttributes<HTMLTextAreaElement> & { max?: number }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(max, el.scrollHeight + 2)}px`;
+  }, [props.value, max]);
+  return <Textarea ref={ref} rows={3} {...props} style={{ minHeight: 0, resize: "vertical", ...props.style }} />;
+}
 
 export default function UtilsModule() {
   const [tool, setTool] = useState<ToolId>(() => (localStorage.getItem("devkit.utils.tool") as ToolId) || "jwt");
@@ -32,19 +45,16 @@ export default function UtilsModule() {
   useRegisterCommands("utils", TOOLS.map((t) => ({ id: `util-${t.id}`, title: t.title, group: "Utilities", icon: t.icon, keywords: [t.hint], run: () => pick(t.id) })), []);
   const body: Record<ToolId, ReactNode> = { jwt: <JwtTool />, base64: <Base64Tool />, url: <UrlTool />, uuid: <UuidTool />, time: <TimeTool />, json: <JsonTool />, diff: <DiffTool />, regex: <RegexTool />, cron: <CronTool />, hash: <HashTool /> };
   return (
-    <Split id="utils-main" sizes={["18%", "82%"]} minSizes={["12%", "50%"]}>
+    <Split id="utils-main" sizes={["200px", "80%"]} minSizes={["150px", "50%"]}>
       <Panel title="Utilities">
         <div className="col" style={{ padding: 6, gap: 2 }} role="listbox" aria-label="Tools">
           {TOOLS.map((t) => (
-            <button key={t.id} role="option" aria-selected={t.id === tool} className="dk-tree-row" style={{ border: 0, width: "100%", height: 44, background: t.id === tool ? undefined : "transparent", paddingLeft: 8, gap: 10 }} onClick={() => pick(t.id)} data-tool={t.id}>
-              <span className="dk-tree-icon">{t.icon}</span>
-              <span className="col" style={{ gap: 0, alignItems: "flex-start", minWidth: 0 }}>
-                <span>{t.title}</span>
-                <span className="small muted" style={{ overflow: "hidden", textOverflow: "ellipsis", maxWidth: "100%" }}>
-                  {t.hint}
-                </span>
-              </span>
-            </button>
+            <Tooltip key={t.id} content={t.hint} side="right">
+              <button role="option" aria-selected={t.id === tool} aria-description={t.hint} className="dk-tree-row" style={{ border: 0, width: "100%", height: 28, background: t.id === tool ? undefined : "transparent", paddingLeft: 8, gap: 8 }} onClick={() => pick(t.id)} data-tool={t.id}>
+                <span className="dk-tree-icon">{t.icon}</span>
+                <span className="dk-tree-label">{t.title}</span>
+              </button>
+            </Tooltip>
           ))}
         </div>
       </Panel>
@@ -83,7 +93,7 @@ function JwtTool() {
     <TwoPane
       left={
         <Field label="Token">
-          <Textarea value={t} onChange={(e) => setT(e.target.value)} rows={12} aria-label="JWT" />
+          <GrowTextarea value={t} onChange={(e) => setT(e.target.value)} aria-label="JWT" />
           <span className="small muted">Decoded locally. The signature is not verified.</span>
         </Field>
       }
@@ -133,7 +143,7 @@ function Base64Tool() {
             <Segmented value={mode} onChange={setMode} options={[{ value: "encode", label: "Encode" }, { value: "decode", label: "Decode" }]} />
             {mode === "encode" && <Checkbox checked={urlSafe} onChange={setUrlSafe} label="URL-safe (no padding)" />}
           </div>
-          <Textarea value={input} onChange={(e) => setInput(e.target.value)} rows={14} aria-label="Input" />
+          <GrowTextarea value={input} onChange={(e) => setInput(e.target.value)} aria-label="Input" />
         </>
       }
       right={
@@ -144,7 +154,7 @@ function Base64Tool() {
               <Copy size={13} />
             </IconButton>
           </div>
-          {err ? <Callout tone="danger">{err}</Callout> : <Textarea value={out} readOnly rows={14} aria-label="Output" />}
+          {err ? <Callout tone="danger">{err}</Callout> : <GrowTextarea value={out} readOnly aria-label="Output" />}
         </>
       }
     />
@@ -177,8 +187,8 @@ function UrlTool() {
             <Segmented value={mode} onChange={setMode} options={[{ value: "encode", label: "Encode" }, { value: "decode", label: "Decode" }]} />
             {mode === "encode" && <Checkbox checked={whole} onChange={setWhole} label="Whole URL (encodeURI)" />}
           </div>
-          <Textarea value={input} onChange={(e) => setInput(e.target.value)} rows={8} aria-label="Input" />
-          {err ? <Callout tone="danger">{err}</Callout> : <Textarea value={out} readOnly rows={8} aria-label="Output" />}
+          <GrowTextarea value={input} onChange={(e) => setInput(e.target.value)} aria-label="Input" />
+          {err ? <Callout tone="danger">{err}</Callout> : <GrowTextarea value={out} readOnly aria-label="Output" />}
         </>
       }
       right={
@@ -413,7 +423,7 @@ function RegexTool() {
             ))}
           </div>
           <Field label="Test text">
-            <Textarea value={input} onChange={(e) => setInput(e.target.value)} rows={8} aria-label="Test text" />
+            <GrowTextarea value={input} onChange={(e) => setInput(e.target.value)} aria-label="Test text" />
           </Field>
           {err && <Callout tone="danger">{err}</Callout>}
         </>
@@ -438,12 +448,13 @@ function RegexTool() {
 function CronTool() {
   const [expr, setExpr] = useState("*/15 9-17 * * MON-FRI");
   let text = "";
-  let next: string[] = [];
+  let next: Date[] = [];
   let err = "";
+  const now = Date.now();
   try {
     text = cronstrue.toString(expr, { use24HourTimeFormat: true, verbose: true });
-    const it = CronExpressionParser.parse(expr, { currentDate: new Date() });
-    next = it.take(8).map((d) => d.toDate().toLocaleString(undefined, { dateStyle: "full", timeStyle: "short" }));
+    const it = CronExpressionParser.parse(expr, { currentDate: new Date(now) });
+    next = it.take(8).map((d) => d.toDate());
   } catch (e) {
     err = errorText(e);
   }
@@ -466,11 +477,23 @@ function CronTool() {
               <b data-testid="cron-text">{text}</b>
             </Callout>
             <span className="dk-label">Next runs (local time)</span>
-            <ol className="mono small" style={{ margin: 0 }}>
-              {next.map((n) => (
-                <li key={n}>{n}</li>
-              ))}
-            </ol>
+            <table className="small" style={{ borderCollapse: "collapse", width: "100%" }} data-testid="cron-next">
+              <tbody>
+                {next.map((d, i) => (
+                  <tr key={d.getTime()} style={{ borderBottom: "1px solid var(--border-subtle)" }}>
+                    <td className="muted mono" style={{ padding: "4px 10px 4px 0", width: 24, textAlign: "right" }}>
+                      {i + 1}
+                    </td>
+                    <td className="mono dk-selectable" style={{ padding: "4px 10px", whiteSpace: "nowrap" }}>
+                      {d.toLocaleString(undefined, { weekday: "short", year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })}
+                    </td>
+                    <td className="muted" style={{ padding: "4px 0", whiteSpace: "nowrap" }}>
+                      {relative(d, now)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </>
         )
       }
@@ -490,7 +513,7 @@ function HashTool() {
       left={
         <>
           <Field label="Text (UTF-8)">
-            <Textarea value={text} onChange={(e) => setText(e.target.value)} rows={8} aria-label="Text to hash" />
+            <GrowTextarea value={text} onChange={(e) => setText(e.target.value)} aria-label="Text to hash" />
           </Field>
           <Field label="HMAC key" hint="Leave empty for plain digests.">
             <Input mono value={key} onChange={(e) => setKey(e.target.value)} aria-label="HMAC key" />

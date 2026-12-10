@@ -22,6 +22,7 @@ export function Tabs({
   actions,
   className,
   keepMounted,
+  variant,
 }: {
   tabs: TabDef[];
   value: string;
@@ -30,6 +31,8 @@ export function Tabs({
   actions?: ReactNode;
   className?: string;
   keepMounted?: boolean;
+  /** "header": the tab row is a 36 px panel header; "compact": smaller tabs for narrow panes. */
+  variant?: "header" | "compact";
 }) {
   const listRef = useRef<HTMLDivElement>(null);
   // A tab opened or selected off-screen scrolls into view, so the strip always shows where you are.
@@ -37,8 +40,8 @@ export function Tabs({
     listRef.current?.querySelector<HTMLElement>('[role="tab"][data-state="active"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [value, tabs.length]);
   return (
-    <RTabs.Root className={"dk-tabs " + (className ?? "")} value={value} onValueChange={onChange} style={{ height: "100%" }}>
-      <div className="row" style={{ gap: 0, borderBottom: "1px solid var(--border-subtle)" }}>
+    <RTabs.Root className={"dk-tabs " + (className ?? "")} data-variant={variant} value={value} onValueChange={onChange} style={{ height: "100%" }}>
+      <div className="row dk-tabs-row" style={{ gap: 0, borderBottom: "1px solid var(--border-subtle)" }}>
         {/* Shrink and scroll inside the row: `.dk-tablist` is flex: none so it keeps its height in column layouts. */}
         <RTabs.List ref={listRef} className="dk-tablist grow" style={{ borderBottom: 0, flex: "1 1 auto", minWidth: 0 }}>
           {tabs.map((t) => (
@@ -72,7 +75,7 @@ export function Tabs({
             </RTabs.Trigger>
           ))}
         </RTabs.List>
-        {actions && <div className="row" style={{ padding: "0 8px", gap: 4 }}>{actions}</div>}
+        {actions && <div className="row dk-tabs-actions" style={{ padding: "0 8px", gap: 4 }}>{actions}</div>}
       </div>
       {tabs
         .filter((t) => t.content !== undefined)

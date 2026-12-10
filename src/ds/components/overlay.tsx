@@ -146,7 +146,8 @@ export function toast(title: string, opts: { description?: string; tone?: ToastT
   const item: ToastItem = { id: nextId++, title, description: opts.description, tone: opts.tone ?? "info" };
   toasts = [...toasts.slice(-4), item];
   emit();
-  const ms = opts.durationMs ?? (item.tone === "danger" ? 7000 : 3500);
+  // Errors and warnings stay long enough to read; routine confirmations go quickly.
+  const ms = opts.durationMs ?? (item.tone === "danger" || item.tone === "warning" ? 6000 : 3000);
   setTimeout(() => dismissToast(item.id), ms);
   return item.id;
 }
@@ -173,9 +174,9 @@ export function Toaster() {
       {list.map((t) => {
         const Icon = ICONS[t.tone];
         return (
-          <div key={t.id} className="dk-toast" data-tone={t.tone} role={t.tone === "danger" ? "alert" : "status"}>
-            <Icon size={16} style={{ color: `var(--${t.tone === "info" ? "info" : t.tone})`, flex: "none", marginTop: 2 }} />
-            <div className="grow">
+          <div key={t.id} className="dk-toast" data-tone={t.tone} role={t.tone === "danger" ? "alert" : "status"} title={t.description ? `${t.title}\n${t.description}` : t.title}>
+            <Icon size={14} style={{ color: `var(--${t.tone === "info" ? "info" : t.tone})`, flex: "none" }} />
+            <div className="dk-toast-text">
               <div className="dk-toast-title">{t.title}</div>
               {t.description && <div className="dk-toast-desc">{t.description}</div>}
             </div>

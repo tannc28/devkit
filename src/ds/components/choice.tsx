@@ -23,6 +23,8 @@ export function Select<T extends string>({
   width,
   ariaLabel,
   searchable,
+  variant,
+  footer,
 }: {
   value: T | undefined;
   onChange: (v: T) => void;
@@ -33,6 +35,10 @@ export function Select<T extends string>({
   width?: number | string;
   ariaLabel?: string;
   searchable?: boolean;
+  /** "ghost": no border or fill, for selects that sit inside another bordered control. */
+  variant?: "ghost";
+  /** Extra actions under the list (e.g. "Manage…"); clicking one closes the popover. */
+  footer?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
   const current = options.find((o) => o.value === value);
@@ -40,7 +46,7 @@ export function Select<T extends string>({
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Trigger asChild>
-        <button className="dk-select-trigger" data-size={size} style={{ width }} role="combobox" aria-expanded={open} aria-label={ariaLabel}>
+        <button className="dk-select-trigger" data-size={size} data-variant={variant} style={{ width }} role="combobox" aria-expanded={open} aria-label={ariaLabel}>
           <span className="row" style={{ gap: 6 }}>
             {current?.icon}
             {current ? current.label : <span className="muted">{placeholder}</span>}
@@ -71,6 +77,11 @@ export function Select<T extends string>({
               ))}
             </Command.List>
           </Command>
+          {footer && (
+            <div className="dk-combobox-footer" onClick={() => setOpen(false)}>
+              {footer}
+            </div>
+          )}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>
@@ -108,10 +119,11 @@ export function ChipToggles<T extends string>({ value, onChange, options }: { va
   );
 }
 
-export function Segmented<T extends string>({ value, onChange, options, ariaLabel }: { value: T; onChange: (v: T) => void; options: Option<T>[]; ariaLabel?: string }) {
+export function Segmented<T extends string>({ value, onChange, options, ariaLabel, size }: { value: T; onChange: (v: T) => void; options: Option<T>[]; ariaLabel?: string; size?: "sm" }) {
   return (
     <div
       className="dk-segmented"
+      data-size={size}
       role="radiogroup"
       aria-label={ariaLabel}
       onKeyDown={(e) => {

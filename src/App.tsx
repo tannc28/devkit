@@ -1,9 +1,10 @@
-import { lazy, Suspense, useEffect, useState, type ComponentType } from "react";
+import { lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { Send, Database, Layers, Workflow, Wrench, RadioTower, Settings as SettingsIcon, Palette, Sun, Moon, Monitor, Command as CommandIcon } from "lucide-react";
 import { CommandPalette, DialogHost, Toaster, TooltipProvider, Tooltip, useRegisterCommands, Spinner, StatusBar, StatusItem, Kbd, type PaletteCommand } from "./ds";
 import { applyTheme, useSettings } from "./lib/settings";
 import { SettingsDialog } from "./shell/SettingsDialog";
 import { app } from "./lib/ipc";
+import { useStatus } from "./lib/status";
 
 export type ModuleId = "api" | "db" | "redis" | "kafka" | "utils" | "mqtt" | "gallery";
 
@@ -145,19 +146,45 @@ export default function App() {
             })}
           </main>
         </div>
-        <StatusBar>
-          <StatusItem>{MODULES[active].title}</StatusItem>
-          <span className="grow" />
+        <ShellStatus module={active}>
           <StatusItem>
             <Kbd keys="Mod+K" /> commands
           </StatusItem>
           <StatusItem>DevKit {version}</StatusItem>
-        </StatusBar>
+        </ShellStatus>
       </div>
       <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} />
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
       <Toaster />
       <DialogHost />
     </TooltipProvider>
+  );
+}
+
+/** Left: the active module's connection state (or its name). Right: its counters, then the shell's own items. */
+function ShellStatus({ module, children }: { module: ModuleId; children: ReactNode }) {
+  const status = useStatus((s) => s.modules[module]);
+  const flash = useStatus((s) => s.flash);
+  // A note belongs to the module that raised it: switching module drops it.
+  useEffect(() => useStatus.setState({ flash: null }), [module]);
+  return (
+    <StatusBar>
+      <span className="dk-statusbar-item" data-strong data-testid="status-left">
+        {status?.left ?? MODULES[module].title}
+      </span>
+      {flash && (
+        <span className="dk-statusbar-item dk-statusbar-flash" data-testid="status-flash">
+          {flash.text}
+        </span>
+      )}
+      <span className="grow" />
+      {status?.right?.map((r, i) => (
+        <span key={i} className="dk-statusbar-item" data-strong>
+          {r}
+        </span>
+      ))}
+      {!!status?.right?.length && <span className="dk-statusbar-sep" />}
+      {children}
+    </StatusBar>
   );
 }

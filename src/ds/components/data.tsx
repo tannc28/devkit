@@ -65,14 +65,26 @@ export function DataGrid({ columns, rows, onEdit, dirty, onSelectRow, selectedRo
     });
   }, [rows, sort]);
 
+  // The last column stretches to the viewport, so a narrow result never leaves dead space on the right.
+  const [viewW, setViewW] = useState(0);
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setViewW(el.clientWidth));
+    ro.observe(el);
+    setViewW(el.clientWidth);
+    return () => ro.disconnect();
+  }, []);
+  const natural = widths.reduce((a, b) => a + b, 48);
+  const cols = useMemo(() => (widths.length && viewW > natural ? widths.map((w, i) => (i === widths.length - 1 ? w + viewW - natural : w)) : widths), [widths, viewW, natural]);
   const virt = useVirtualizer({ count: order.length, getScrollElement: () => scrollRef.current, estimateSize: () => ROW_H, overscan: 12 });
-  const total = widths.reduce((a, b) => a + b, 48);
+  const total = cols.reduce((a, b) => a + b, 48);
 
   const startResize = (ci: number, e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
     const startX = e.clientX;
-    const start = widths[ci];
+    const start = cols[ci];
     const move = (ev: MouseEvent) => setWidths((w) => w.map((x, i) => (i === ci ? Math.max(48, start + ev.clientX - startX) : x)));
     const up = () => {
       window.removeEventListener("mousemove", move);
@@ -135,7 +147,7 @@ export function DataGrid({ columns, rows, onEdit, dirty, onSelectRow, selectedRo
             className="dk-grid-hcell"
             role="columnheader"
             aria-sort={sort?.col === ci ? (sort.dir === 1 ? "ascending" : "descending") : "none"}
-            style={{ width: widths[ci] }}
+            style={{ width: cols[ci] }}
             onClick={() => setSort((s) => (s?.col === ci ? (s.dir === 1 ? { col: ci, dir: -1 } : null) : { col: ci, dir: 1 }))}
             title={col.type ? `${col.name} : ${col.type}` : col.name}
           >
@@ -167,7 +179,7 @@ export function DataGrid({ columns, rows, onEdit, dirty, onSelectRow, selectedRo
                     data-num={isNum || undefined}
                     data-dirty={dirty?.has(`${ri}:${ci}`) || undefined}
                     data-active={active?.r === vr.index && active.c === ci}
-                    style={{ width: widths[ci] }}
+                    style={{ width: cols[ci] }}
                     title={v !== null && String(v).length > 40 ? String(v).slice(0, 2000) : undefined}
                     onClick={() => {
                       setActive({ r: vr.index, c: ci });

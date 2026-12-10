@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Layers, Plug, Plus, Search, RefreshCw, Clock, Terminal, Trash2, Timer, ChevronDown } from "lucide-react";
-import { Badge, Button, Callout, Chips, DataGrid, Dialog, EmptyState, Field, IconButton, Input, JsonViewer, Panel, Select, Spinner, Split, Toolbar, toast, Toggle, useRegisterCommands, confirmDialog, promptDialog, Kbd } from "../../ds";
+import { Layers, Plug, Plus, Search, RefreshCw, Terminal, Trash2, Timer, ChevronDown, X } from "lucide-react";
+import { Badge, Button, Callout, Chips, DataGrid, Dialog, EmptyState, Field, IconButton, Input, JsonViewer, Panel, PanelHeader, Select, Spinner, Split, StatusDot, Toolbar, toast, Toggle, useRegisterCommands, confirmDialog, promptDialog, Kbd } from "../../ds";
 import { CodeEditor } from "../../ds/components/code";
 import { errorText, redis, secrets, uid, type RedisConfigWire, type RedisKey, type RedisValue } from "../../lib/ipc";
 import { loadWorkspaceConnections, mergeConnections } from "../../lib/connections";
 import { persisted } from "../../lib/settings";
+import { useModuleStatus } from "../../lib/status";
 
 interface SavedRedis {
   id: string;
@@ -26,6 +27,17 @@ export function fmtTtl(ms: number) {
   return `${Math.floor(s / 86400)}d ${Math.floor((s % 86400) / 3600)}h`;
 }
 
+/** One unit, for the key list: "45s", "59m", "1h", "3d". */
+export function fmtTtlShort(ms: number) {
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h`;
+  return `${Math.floor(s / 86400)}d`;
+}
+
+const CLI_KEY = "devkit.redis.cli";
+
 export default function RedisModule() {
   const [conns, setConns] = useState<SavedRedis[]>(store.load);
   useEffect(() => {
@@ -43,9 +55,28 @@ export default function RedisModule() {
   const [selected, setSelected] = useState<string | null>(null);
   const [value, setValue] = useState<RedisValue | null>(null);
   const [valueError, setValueError] = useState<string | null>(null);
-  const [consoleOpen, setConsoleOpen] = useState(true);
+  const [consoleOpen, setConsoleOpenState] = useState(() => localStorage.getItem(CLI_KEY) === "1");
+  const setConsoleOpen = (open: boolean) => {
+    setConsoleOpenState(open);
+    localStorage.setItem(CLI_KEY, open ? "1" : "0");
+  };
   const active = conns.find((c) => c.id === activeId) ?? null;
   const connId = active ? `redis-${active.id}` : "";
+  useModuleStatus(
+    "redis",
+    () => ({
+      left: active ? (
+        <>
+          <StatusDot tone={info ? "success" : "neutral"} /> {active.name}
+          {info ? ` · Redis ${info.version}` : " (offline)"}
+        </>
+      ) : (
+        "No connection"
+      ),
+      right: info ? [`${info.dbSize.toLocaleString()} keys in db ${active?.config.db ?? 0}`, `${keys.length.toLocaleString()} loaded`] : [],
+    }),
+    [active?.name, info, keys.length],
+  );
 
   const connect = async (c: SavedRedis) => {
     setConnecting(true);
@@ -103,18 +134,21 @@ export default function RedisModule() {
   const tree = (
     <Panel>
       <div className="col fill" style={{ gap: 0 }}>
-        <div className="col" style={{ padding: 10, gap: 8, borderBottom: "1px solid var(--border-subtle)" }}>
-          <div className="row">
-            <Select value={activeId ?? undefined} onChange={(id) => setActiveId(id)} options={conns.map((c) => ({ value: c.id, label: c.name, hint: `${c.config.host}:${c.config.port ?? 6379}/${c.config.db ?? 0}` }))} placeholder="Connection…" width="100%" ariaLabel="Redis connection" />
+        <PanelHeader title={info ? `Keys (${keys.length.toLocaleString()})` : "Keys"} />
+        <div className="col" style={{ padding: 8, gap: 8, borderBottom: "1px solid var(--border-subtle)" }}>
+          <div className="row" style={{ gap: 6 }}>
+            <div className="grow" style={{ minWidth: 0 }}>
+              <Select value={activeId ?? undefined} onChange={(id) => setActiveId(id)} options={conns.map((c) => ({ value: c.id, label: c.name, hint: `${c.config.host}:${c.config.port ?? 6379}/${c.config.db ?? 0}` }))} placeholder="Connection…" width="100%" ariaLabel="Redis connection" />
+            </div>
             <IconButton label="New connection" onClick={() => setEditing({ id: uid(), name: "Local Redis", config: { host: "127.0.0.1", port: 6379, db: 0 } })}>
               <Plus size={14} />
             </IconButton>
+            {active && (
+              <Button variant={info ? "default" : "primary"} icon={<Plug size={14} />} loading={connecting} onClick={() => connect(active)} data-testid="redis-connect">
+                {info ? "Reconnect" : "Connect"}
+              </Button>
+            )}
           </div>
-          {active && (
-            <Button variant={info ? "default" : "primary"} icon={<Plug size={14} />} loading={connecting} onClick={() => connect(active)} data-testid="redis-connect">
-              {info ? "Reconnect" : "Connect"}
-            </Button>
-          )}
           {info && (
             <>
               <Input icon={<Search size={13} />} mono size="sm" value={pattern} onChange={(e) => setPattern(e.target.value)} onKeyDown={(e) => e.key === "Enter" && scan(true)} aria-label="Key pattern" placeholder="user:*" />
@@ -128,8 +162,8 @@ export default function RedisModule() {
               <Badge tone={TYPE_TONE[k.type] ?? "neutral"}>{k.type.slice(0, 4).toUpperCase()}</Badge>
               <span className="dk-tree-label mono small">{k.key}</span>
               {k.ttl >= 0 && (
-                <span className="dk-tree-meta" title={`TTL ${fmtTtl(k.ttl)}`}>
-                  <Clock size={10} /> {fmtTtl(k.ttl)}
+                <span className="dk-tree-meta mono" title={`Expires in ${fmtTtl(k.ttl)}`}>
+                  {fmtTtlShort(k.ttl)}
                 </span>
               )}
             </button>
@@ -155,30 +189,30 @@ export default function RedisModule() {
     </Panel>
   );
 
+  const keyViewer = <KeyViewer value={value} error={valueError} connId={connId} onChanged={() => selected && open(selected)} onDeleted={() => (setSelected(null), setValue(null), scan(true))} />;
   const viewer = (
     <div className="col fill" style={{ gap: 0, background: "var(--bg-surface)" }}>
       <Toolbar>
         {info ? (
-          <>
-            <Badge tone="success">Redis {info.version}</Badge>
-            <span className="small muted">
-              {info.mode} · {info.dbSize.toLocaleString()} keys in db {active?.config.db ?? 0}
-            </span>
-          </>
+          <span className="small muted">
+            {info.mode} · db {active?.config.db ?? 0}
+          </span>
         ) : (
           <span className="muted">Not connected</span>
         )}
         <span className="grow" />
-        <Toggle checked={consoleOpen} onChange={setConsoleOpen} label={<span className="row small" style={{ gap: 4 }}><Terminal size={13} /> Console</span>} />
+        <Button size="sm" variant={consoleOpen ? "default" : "ghost"} icon={<Terminal size={13} />} aria-pressed={consoleOpen} disabled={!info} onClick={() => setConsoleOpen(!consoleOpen)} data-testid="redis-cli-toggle">
+          CLI
+        </Button>
       </Toolbar>
       <div className="grow" style={{ minHeight: 0 }}>
         {consoleOpen && info ? (
-          <Split id="redis-viewer" orientation="vertical" sizes={["62%", "38%"]}>
-            <KeyViewer value={value} error={valueError} connId={connId} onChanged={() => selected && open(selected)} onDeleted={() => (setSelected(null), setValue(null), scan(true))} />
-            <RedisConsole connId={connId} onRan={() => selected && open(selected)} />
+          <Split id="redis-viewer" orientation="vertical" sizes={["65%", "35%"]}>
+            {keyViewer}
+            <RedisConsole connId={connId} onRan={() => selected && open(selected)} onClose={() => setConsoleOpen(false)} />
           </Split>
         ) : (
-          <KeyViewer value={value} error={valueError} connId={connId} onChanged={() => selected && open(selected)} onDeleted={() => (setSelected(null), setValue(null), scan(true))} />
+          keyViewer
         )}
       </div>
     </div>
@@ -229,19 +263,21 @@ function KeyViewer({ value, error, connId, onChanged, onDeleted }: { value: Redi
 
   return (
     <div className="col fill" style={{ gap: 0 }} data-testid="redis-value">
-      <div className="row" style={{ padding: "8px 12px", borderBottom: "1px solid var(--border-subtle)", flexWrap: "wrap" }}>
+      <div className="row" style={{ height: 40, padding: "0 8px 0 12px", gap: 8, borderBottom: "1px solid var(--border-subtle)", flex: "none", minWidth: 0 }}>
         <Badge tone={TYPE_TONE[value.type] ?? "neutral"}>{value.type.toUpperCase()}</Badge>
-        <span className="mono" style={{ fontWeight: 600 }}>{value.key}</span>
-        <span className="small muted">
-          {value.type === "string" ? `${value.length} bytes` : `${value.length.toLocaleString()} items`}
+        <span className="mono dk-selectable" style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 40 }} title={value.key}>
+          {value.key}
+        </span>
+        <span className="small muted row" style={{ gap: 4, flex: "none" }} title={value.ttl >= 0 ? `Expires in ${fmtTtl(value.ttl)}` : "No expiry"}>
+          <Timer size={12} style={{ color: value.ttl >= 0 ? "var(--warning)" : undefined }} /> {fmtTtl(value.ttl)}
+        </span>
+        <span className="small muted" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 }}>
+          · {value.type === "string" ? `${value.length} bytes` : `${value.length.toLocaleString()} items`}
           {value.truncated && ` (first ${v.length} shown)`}
+          {value.memory !== null && ` · ${value.memory} B`}
           {value.encoding && ` · ${value.encoding}`}
-          {value.memory !== null && ` · ${value.memory} B in memory`}
         </span>
         <span className="grow" />
-        <Badge tone={value.ttl >= 0 ? "warning" : "neutral"}>
-          <Timer size={10} /> {fmtTtl(value.ttl)}
-        </Badge>
         <Button
           size="sm"
           onClick={async () => {
@@ -280,7 +316,7 @@ interface ConsoleLine {
   ms: number;
 }
 
-function RedisConsole({ connId, onRan }: { connId: string; onRan: () => void }) {
+function RedisConsole({ connId, onRan, onClose }: { connId: string; onRan: () => void; onClose: () => void }) {
   const [lines, setLines] = useState<ConsoleLine[]>([]);
   const [input, setInput] = useState("");
   const [hist, setHist] = useState<string[]>([]);
@@ -304,6 +340,13 @@ function RedisConsole({ connId, onRan }: { connId: string; onRan: () => void }) 
   const fmt = (v: unknown): string => (v === null ? "(nil)" : typeof v === "string" ? JSON.stringify(v) : typeof v === "number" ? `(integer) ${v}` : JSON.stringify(v, null, 2));
   return (
     <div className="col fill" style={{ gap: 0, background: "var(--bg-sunken)" }}>
+      <div className="row small" style={{ height: 28, padding: "0 4px 0 12px", borderBottom: "1px solid var(--border-subtle)", flex: "none" }}>
+        <Terminal size={12} className="muted" />
+        <span className="muted grow">CLI</span>
+        <IconButton label="Close CLI" size="sm" onClick={onClose}>
+          <X size={12} />
+        </IconButton>
+      </div>
       <div className="grow mono small dk-selectable" style={{ overflow: "auto", padding: "8px 12px" }} data-testid="redis-console">
         {lines.length === 0 && <div className="muted">Type a command, e.g. INFO keyspace, HGETALL user:1, SCAN 0 MATCH order:* COUNT 100</div>}
         {lines.map((l, i) => (
@@ -316,9 +359,11 @@ function RedisConsole({ connId, onRan }: { connId: string; onRan: () => void }) 
         ))}
         <div ref={end} />
       </div>
-      <div className="row" style={{ padding: 8, borderTop: "1px solid var(--border-subtle)" }}>
+      <div className="row" style={{ padding: 6, borderTop: "1px solid var(--border-subtle)" }}>
         <Input
           mono
+          size="sm"
+          autoFocus
           wrapperClassName="grow"
           icon={<span style={{ color: "var(--accent-text)" }}>›</span>}
           value={input}

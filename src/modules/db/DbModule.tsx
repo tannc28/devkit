@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { Database, Plus, Play, Square, Table2, Eye as ViewIcon, Columns3, KeyRound, Download, Plug, Unplug, Pencil, Trash2, RefreshCw, Check, Undo2, Server, ShieldCheck } from "lucide-react";
+import { Database, Plus, Play, Square, Table2, Eye as ViewIcon, Columns3, KeyRound, Download, Plug, Unplug, Pencil, Trash2, RefreshCw, Check, Undo2, Server, ShieldCheck, Search } from "lucide-react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { SQLNamespace } from "@codemirror/lang-sql";
-import { Badge, Button, Callout, confirmDialog, Toggle, ContextMenu, DataGrid, Dialog, EmptyState, IconButton, Menu, Panel, Spinner, Split, Tabs, toast, Toolbar, Tree, useRegisterCommands, Kbd, type TreeNode } from "../../ds";
+import { Badge, Button, Callout, confirmDialog, Toggle, ContextMenu, DataGrid, Dialog, EmptyState, IconButton, Input, Menu, Panel, PanelHeader, Spinner, Split, StatusDot, Tabs, toast, Toolbar, Tree, useRegisterCommands, Kbd, type TreeNode } from "../../ds";
 import { CodeEditor } from "../../ds/components/code";
 import { db, errorText, files, secrets, type DbSchema, type DbValue, type ResultSet, type RowEdit } from "../../lib/ipc";
 import { useSettings } from "../../lib/settings";
 import { loadWorkspaceConnections, mergeConnections } from "../../lib/connections";
+import { flashStatus, useModuleStatus } from "../../lib/status";
 import { toCsv } from "./export";
 import { ConnectionDialog, connStore, newConn, type SavedConn } from "./ConnectionDialog";
 
@@ -39,10 +40,30 @@ export default function DbModule() {
   const [selectedRow, setSelectedRow] = useState<number | undefined>();
   const [review, setReview] = useState<{ statements: string[]; edits: RowEdit[] } | null>(null);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const [tableFilter, setTableFilter] = useState("");
   const limit = useSettings((s) => s.queryRowLimit);
 
   const active = conns.find((c) => c.id === activeId) ?? null;
   const isConnected = !!(activeId && connected[activeId]);
+  const shown = results[Number(resultTab)];
+  useModuleStatus(
+    "db",
+    () => ({
+      left: active ? (
+        <>
+          <StatusDot tone={isConnected ? "success" : "neutral"} /> {active.name}
+          {isConnected ? "" : " (offline)"}
+        </>
+      ) : (
+        "No connection"
+      ),
+      right: [
+        ...(shown?.columns.length ? [`${shown.rowCount.toLocaleString()} rows`] : []),
+        ...(results.length && elapsed !== null ? [`${elapsed.toFixed(1)} ms`] : []),
+      ],
+    }),
+    [active?.name, isConnected, shown, elapsed, results.length],
+  );
   const saveConns = (list: SavedConn[]) => {
     setConns(list);
     connStore.save(list);
@@ -67,7 +88,7 @@ export default function DbModule() {
       setConnected(({ [c.id]: _gone, ...rest }) => rest);
       await connect(next);
     }
-    toast.success(on ? `${c.name} is read-only` : `${c.name} allows writes`);
+    flashStatus(on ? `${c.name} is read-only` : `${c.name} allows writes`);
   };
 
   const connect = async (c: SavedConn) => {
@@ -79,7 +100,7 @@ export default function DbModule() {
       const sch = await db.schema(c.id);
       setSchema((m) => ({ ...m, [c.id]: sch }));
       setExpanded(new Set(sch.defaultSchema ? [`s:${sch.defaultSchema}`] : []));
-      toast.success(`Connected to ${c.name}`, info.viaSsh ? `via SSH ${info.viaSsh}` : info.serverVersion.slice(0, 80));
+      flashStatus(`Connected to ${c.name}`);
     } catch (e) {
       toast.error(`Cannot connect to ${c.name}`, errorText(e));
     } finally {
@@ -112,8 +133,9 @@ export default function DbModule() {
       const out = await db.query(activeId, q, limit);
       setResults(out.results);
       setElapsed(out.elapsedMs);
-      const firstRows = out.results.findIndex((r) => r.columns.length);
-      setResultTab(String(firstRows >= 0 ? firstRows : 0));
+      // A script usually ends with the query you care about: show the last result that has rows.
+      const lastRows = out.results.map((r) => r.columns.length > 0).lastIndexOf(true);
+      setResultTab(String(lastRows >= 0 ? lastRows : out.results.length - 1));
       setTarget(editTarget);
       setEdits(new Map());
       setDeletes(new Set());
@@ -191,7 +213,7 @@ export default function DbModule() {
     if (!path) return;
     const text = fmt === "csv" ? toCsv(current.columns.map((c) => c.name), current.rows) : JSON.stringify(current.rows.map((r) => Object.fromEntries(r.map((v, i) => [current.columns[i].name, v]))), null, 2);
     await files.writeAny(path, text);
-    toast.success(`Exported ${current.rows.length} rows`, path);
+    flashStatus(`Exported ${current.rows.length} rows to ${path}`);
   };
 
   useRegisterCommands(
@@ -206,6 +228,7 @@ export default function DbModule() {
 
   /* ---------- schema tree + SQL autocomplete ---------- */
   const sch = activeId ? schema[activeId] : undefined;
+  const filterText = tableFilter.trim().toLowerCase();
   const treeNodes = useMemo<TreeNode[]>(
     () =>
       (sch?.schemas ?? []).map((s) => ({
@@ -213,7 +236,7 @@ export default function DbModule() {
         label: s.name,
         icon: <Database size={13} />,
         meta: s.tables.length,
-        children: s.tables.map((t) => ({
+        children: s.tables.filter((t) => !filterText || t.name.toLowerCase().includes(filterText)).map((t) => ({
           id: `t:${s.name}.${t.name}`,
           label: t.name,
           icon: t.kind === "view" ? <ViewIcon size={13} /> : <Table2 size={13} />,
@@ -222,8 +245,10 @@ export default function DbModule() {
           children: t.columns.map((c) => ({ id: `c:${s.name}.${t.name}.${c.name}`, label: c.name, icon: c.pk ? <KeyRound size={12} style={{ color: "var(--warning)" }} /> : <Columns3 size={12} />, meta: c.dataType + (c.nullable ? "" : " ·nn") })),
         })),
       })),
-    [sch],
+    [sch, filterText],
   );
+  // While filtering, every schema is open so matches are visible without clicking.
+  const treeExpanded = useMemo(() => (filterText ? new Set([...expanded, ...treeNodes.map((n) => n.id)]) : expanded), [filterText, expanded, treeNodes]);
   const completion = useMemo(() => {
     if (!sch) return undefined;
     const ns: Record<string, Record<string, string[]>> = {};
@@ -236,12 +261,14 @@ export default function DbModule() {
   const left = (
     <Panel>
       <div className="col fill" style={{ gap: 0 }}>
-        <Toolbar title="Connections">
-          <span className="grow" />
-          <IconButton label="New connection" size="sm" onClick={() => setEditConn(newConn())}>
-            <Plus size={14} />
-          </IconButton>
-        </Toolbar>
+        <PanelHeader
+          title="Connections"
+          actions={
+            <IconButton label="New connection" size="sm" onClick={() => setEditConn(newConn())}>
+              <Plus size={14} />
+            </IconButton>
+          }
+        />
         {conns.length ? (
           <div className="col" style={{ padding: 6, gap: 2 }}>
             {conns.map((c) => (
@@ -264,7 +291,7 @@ export default function DbModule() {
                 ]}
               >
                 <button className="dk-tree-row" aria-selected={c.id === activeId} style={{ border: 0, width: "100%", background: c.id === activeId ? undefined : "transparent" }} onClick={() => setActiveId(c.id)} onDoubleClick={() => !connected[c.id] && connect(c)} data-conn={c.name}>
-                  <span style={{ width: 8, height: 8, borderRadius: 4, background: connected[c.id] ? "var(--success)" : "var(--border-strong)", flex: "none" }} />
+                  <StatusDot tone={connected[c.id] ? "success" : "neutral"} />
                   <span className="dk-tree-label">{c.name}</span>
                   <span className="dk-tree-meta">{connecting === c.id ? <Spinner /> : <Badge>{c.config.kind === "postgres" ? "PG" : c.config.kind === "mysql" ? "MY" : "LITE"}</Badge>}</span>
                 </button>
@@ -274,19 +301,28 @@ export default function DbModule() {
         ) : (
           <EmptyState icon={<Server size={20} />} title="No connections" action={<Button size="sm" onClick={() => setEditConn(newConn())}>Add connection</Button>} />
         )}
-        <div className="dk-panel-header">
-          <span className="grow">Schema</span>
-          {isConnected && (
-            <IconButton label="Refresh schema" size="sm" onClick={refreshSchema}>
-              <RefreshCw size={12} />
-            </IconButton>
-          )}
+        <div style={{ borderTop: "1px solid var(--border-subtle)" }}>
+          <PanelHeader
+            title="Schema"
+            actions={
+              isConnected && (
+                <IconButton label="Refresh schema" size="sm" onClick={refreshSchema}>
+                  <RefreshCw size={12} />
+                </IconButton>
+              )
+            }
+          />
         </div>
+        {isConnected && sch && (
+          <div style={{ padding: "6px 8px 0" }}>
+            <Input size="sm" icon={<Search size={12} />} value={tableFilter} onChange={(e) => setTableFilter(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setTableFilter("")} placeholder="Filter tables" aria-label="Filter tables" />
+          </div>
+        )}
         <div className="grow" style={{ overflow: "auto", padding: 6 }}>
           {isConnected && sch ? (
             <Tree
               nodes={treeNodes}
-              expanded={expanded}
+              expanded={treeExpanded}
               onExpandedChange={setExpanded}
               ariaLabel="Schema"
               onActivate={(n) => n.data && openTable(tableData(n).schema, tableData(n).table, tableData(n).pk)}
@@ -361,8 +397,35 @@ export default function DbModule() {
     </div>
   );
 
+  const withRows = results.map((r, i) => (r.columns.length ? i : -1)).filter((i) => i >= 0);
+  const pending = edits.size + deletes.size;
+  const grid = (r: ResultSet, i: number) => (
+    <DataGrid
+      columns={r.columns}
+      rows={Number(resultTab) === i ? displayRows : r.rows}
+      dirty={new Set([...edits.keys(), ...[...deletes].flatMap((d) => r.columns.map((_, c) => `${d}:${c}`))])}
+      selectedRow={selectedRow}
+      onSelectRow={setSelectedRow}
+      onEdit={
+        editable
+          ? (row, col, value) => {
+              const orig = r.rows[row][col];
+              const typed: DbValue = value === null ? null : typeof orig === "number" && value.trim() !== "" && !Number.isNaN(Number(value)) ? Number(value) : value;
+              setEdits((m) => {
+                const n = new Map(m);
+                if (typed === orig) n.delete(`${row}:${col}`);
+                else n.set(`${row}:${col}`, typed);
+                return n;
+              });
+            }
+          : undefined
+      }
+      ariaLabel="Query result"
+    />
+  );
+
   const resultsPane = (
-    <div className="col fill" style={{ gap: 0, background: "var(--bg-surface)" }}>
+    <div className="col fill" style={{ gap: 0, background: "var(--bg-surface)" }} data-testid="db-results">
       {error ? (
         <div style={{ padding: 12 }}>
           <Callout tone="danger">
@@ -371,15 +434,51 @@ export default function DbModule() {
         </div>
       ) : results.length ? (
         <>
-          <div className="row" style={{ padding: "6px 10px", borderBottom: "1px solid var(--border-subtle)", minHeight: 40 }} data-testid="db-result-meta">
+          <div className="grow" style={{ minHeight: 0 }}>
+            {withRows.length > 1 ? (
+              // Only result sets are worth switching between; statements without rows are summed up in the footer.
+              <Tabs
+                value={resultTab}
+                onChange={setResultTab}
+                variant="compact"
+                tabs={withRows.map((i) => ({ value: String(i), label: `Result ${i + 1}`, count: results[i].rowCount, content: grid(results[i], i) }))}
+              />
+            ) : withRows.length === 1 ? (
+              grid(results[withRows[0]], withRows[0])
+            ) : (
+              <div className="col" style={{ padding: 12, gap: 6, overflow: "auto", height: "100%" }}>
+                {results.map((r, i) => (
+                  <Callout key={i} tone="success">
+                    <span className="mono small">
+                      {r.rowsAffected ?? 0} row(s) affected — {r.statement.slice(0, 200)}
+                    </span>
+                  </Callout>
+                ))}
+              </div>
+            )}
+          </div>
+          {pending > 0 && (
+            <div className="row dk-pending-bar" role="region" aria-label="Pending changes">
+              <Badge tone="warning">{pending} pending</Badge>
+              <span className="small muted grow">Edits stay local until you apply them in one transaction.</span>
+              <Button size="sm" variant="ghost" icon={<Undo2 size={12} />} onClick={() => (setEdits(new Map()), setDeletes(new Set()))}>
+                Discard
+              </Button>
+              <Button size="sm" variant="primary" icon={<Check size={12} />} onClick={startReview} data-testid="db-review">
+                Review & apply
+              </Button>
+            </div>
+          )}
+          <div className="row dk-results-footer" data-testid="db-result-meta">
             {current?.columns.length ? (
-              <span className="small">
-                <b>{current.rowCount.toLocaleString()}</b> row(s){current.truncated && <span className="muted"> — showing first {current.rows.length.toLocaleString()}</span>}
+              <span>
+                <b>{current.rowCount.toLocaleString()}</b> row(s){current.truncated && <span className="muted"> (first {current.rows.length.toLocaleString()} shown)</span>}
               </span>
             ) : (
-              <span className="small">{current?.rowsAffected ?? 0} row(s) affected</span>
+              <span>{withRows.length ? "" : `${results.reduce((n, r) => n + (r.rowsAffected ?? 0), 0)} row(s) affected`}</span>
             )}
-            {elapsed !== null && <span className="small muted">in {elapsed.toFixed(1)} ms</span>}
+            {elapsed !== null && <span className="muted">· {elapsed.toFixed(1)} ms</span>}
+            {results.length > 1 && <span className="muted">· {results.length} statements</span>}
             {editable ? (
               <Badge tone="accent">
                 editable · {target!.table} · pk {target!.pk.join(", ")}
@@ -388,23 +487,10 @@ export default function DbModule() {
               active?.config.readOnly ? (
                 <Badge tone="warning" title="This connection is read-only. Switch it off in the toolbar to edit rows.">read-only connection</Badge>
               ) : (
-                <Badge title="Only rows of a table opened from the schema tree (double-click it) can be edited, because DevKit needs the table and its primary key.">
-                  query result · double-click a table to edit
-                </Badge>
+                <Badge title="Only rows of a table opened from the schema tree (double-click it) can be edited, because DevKit needs the table and its primary key.">read-only result</Badge>
               )
             ) : null}
             <span className="grow" />
-            {(edits.size > 0 || deletes.size > 0) && (
-              <>
-                <Badge tone="warning">{edits.size + deletes.size} pending</Badge>
-                <Button size="sm" variant="ghost" icon={<Undo2 size={12} />} onClick={() => (setEdits(new Map()), setDeletes(new Set()))}>
-                  Discard
-                </Button>
-                <Button size="sm" variant="primary" icon={<Check size={12} />} onClick={startReview} data-testid="db-review">
-                  Review & apply
-                </Button>
-              </>
-            )}
             {editable && selectedRow !== undefined && !deletes.has(selectedRow) && (
               <Button size="sm" variant="ghost" icon={<Trash2 size={12} />} onClick={() => setDeletes((d) => new Set(d).add(selectedRow))}>
                 Delete row
@@ -414,7 +500,7 @@ export default function DbModule() {
               <Menu
                 align="end"
                 trigger={
-                  <Button size="sm" icon={<Download size={12} />}>
+                  <Button size="sm" variant="ghost" icon={<Download size={12} />}>
                     Export
                   </Button>
                 }
@@ -425,50 +511,9 @@ export default function DbModule() {
               />
             ) : null}
           </div>
-          <div className="grow" style={{ minHeight: 0 }}>
-            <Tabs
-              value={resultTab}
-              onChange={setResultTab}
-              tabs={results.map((r, i) => ({
-                value: String(i),
-                label: r.columns.length ? `Result ${i + 1}` : `Statement ${i + 1}`,
-                count: r.columns.length ? r.rowCount : undefined,
-                content: r.columns.length ? (
-                  <DataGrid
-                    columns={r.columns}
-                    rows={Number(resultTab) === i ? displayRows : r.rows}
-                    dirty={new Set([...edits.keys(), ...[...deletes].flatMap((d) => r.columns.map((_, c) => `${d}:${c}`))])}
-                    selectedRow={selectedRow}
-                    onSelectRow={setSelectedRow}
-                    onEdit={
-                      editable
-                        ? (row, col, value) => {
-                            const orig = r.rows[row][col];
-                            const typed: DbValue = value === null ? null : typeof orig === "number" && value.trim() !== "" && !Number.isNaN(Number(value)) ? Number(value) : value;
-                            setEdits((m) => {
-                              const n = new Map(m);
-                              if (typed === orig) n.delete(`${row}:${col}`);
-                              else n.set(`${row}:${col}`, typed);
-                              return n;
-                            });
-                          }
-                        : undefined
-                    }
-                    ariaLabel="Query result"
-                  />
-                ) : (
-                  <div style={{ padding: 12 }} className="mono small">
-                    <Callout tone="success">
-                      {r.rowsAffected ?? 0} row(s) affected — {r.statement.slice(0, 200)}
-                    </Callout>
-                  </div>
-                ),
-              }))}
-            />
-          </div>
         </>
       ) : (
-        <EmptyState icon={<Table2 size={20} />} title="No results" description={<>Run a query with <Kbd keys="Mod+Enter" />, or double-click a table.</>} />
+        <EmptyState size="sm" icon={<Table2 size={24} />} title={<>Run a query with <Kbd keys="Mod+Enter" />, or double-click a table</>} />
       )}
     </div>
   );

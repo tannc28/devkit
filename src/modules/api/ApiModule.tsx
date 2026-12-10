@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { Send, Plus, Save, Import, FolderTree, History, Globe2, Copy, Folder, FileText, Trash2, Plug, Unplug, Square, RefreshCw, Pin } from "lucide-react";
-import { Badge, Button, Chips, ContextMenu, EmptyState, IconButton, Input, MethodBadge, Select, Spinner, Split, Tabs, Toolbar, Tree, Panel, toast, useRegisterCommands, Kbd, Callout, confirmDialog, type TreeNode } from "../../ds";
+import { Badge, Button, ContextMenu, EmptyState, IconButton, Input, MethodBadge, Select, Spinner, Split, StatusDot, Tabs, Toolbar, Tree, Panel, toast, useRegisterCommands, Kbd, Callout, confirmDialog, type TreeNode } from "../../ds";
 import { CodeEditor } from "../../ds/components/code";
 import { errorText, http, realtime } from "../../lib/ipc";
 import { useSettings } from "../../lib/settings";
+import { flashStatus, useModuleStatus } from "../../lib/status";
 import { extract, METHODS, paramsFromUrl, urlWithParams, type ApiRequest, type RequestKind } from "./model";
 import { render } from "./template";
 import { resolveRequest } from "./resolve";
@@ -12,11 +13,11 @@ import { toCurl, parseCurl } from "./curl";
 import { useApi, type TabState } from "./store";
 import { EnvDrawer, fmtBytes, fmtMs, ImportDialog, RealtimeLog, RequestEditor, ResponseView, SaveDialog, statusTone } from "./ApiPanels";
 
-const KIND_OPTIONS: { value: RequestKind; label: string }[] = [
-  { value: "http", label: "HTTP" },
-  { value: "graphql", label: "GraphQL" },
-  { value: "ws", label: "WebSocket" },
-  { value: "sse", label: "SSE" },
+const KIND_OPTIONS: { value: RequestKind; label: string; hint: string }[] = [
+  { value: "http", label: "HTTP", hint: "REST" },
+  { value: "graphql", label: "GQL", hint: "GraphQL" },
+  { value: "ws", label: "WS", hint: "WebSocket" },
+  { value: "sse", label: "SSE", hint: "Server-sent events" },
 ];
 
 export default function ApiModule() {
@@ -60,7 +61,7 @@ export default function ApiModule() {
           extracted.push(a.variable);
         }
       }
-      if (extracted.length) toast.success("Chained into environment", extracted.join(", "));
+      if (extracted.length) flashStatus(`Chained into environment: ${extracted.join(", ")}`);
       s.pushHistory({ at: Date.now(), method: wire.method, url: wire.url, status: res.status, ms: res.timing.totalMs, request: r });
     } catch (e) {
       s.patchTab(id, { sending: false, error: errorText(e), response: undefined });
@@ -95,7 +96,7 @@ export default function ApiModule() {
     if (!tab.request.file && !collection) return setSaveOpen(true);
     try {
       const f = await s.save(tab.request.id, collection);
-      toast.success("Saved", f);
+      flashStatus(`Saved ${f}`);
       setSaveOpen(false);
     } catch (e) {
       toast.error("Save failed", errorText(e));
@@ -143,7 +144,7 @@ export default function ApiModule() {
     try {
       const { wire } = resolveRequest(tab.request, await s.vars(), { timeoutMs });
       await navigator.clipboard.writeText(toCurl(wire));
-      toast.success("Copied as cURL");
+      flashStatus("Copied as cURL");
     } catch (e) {
       toast.error("Cannot build request", errorText(e));
     }
@@ -173,29 +174,29 @@ export default function ApiModule() {
   useEffect(() => setExpanded((e) => new Set([...e, ...collections.map((c) => `dir:${c}`)])), [collections.join()]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const req = tab?.request;
+  const res = tab?.response;
+  useModuleStatus(
+    "api",
+    () => ({
+      left: (
+        <>
+          <StatusDot tone={s.activeEnv ? "success" : "neutral"} /> {s.activeEnv ? `Environment: ${s.activeEnv}` : "No environment"}
+        </>
+      ),
+      right: res && !tab?.sending ? [`${res.status} ${res.statusText}`, fmtMs(res.timing.totalMs), fmtBytes(res.decodedSize)] : [],
+    }),
+    [s.activeEnv, res, tab?.sending],
+  );
   const update = (p: Partial<ApiRequest>) => req && s.update(req.id, p);
 
   const sidebar = (
     <Panel>
       <div className="col fill" style={{ gap: 0 }}>
-        <div className="col" style={{ padding: "10px 10px 8px", gap: 8, borderBottom: "1px solid var(--border-subtle)" }}>
-          <div className="row" style={{ gap: 6 }}>
-            <Globe2 size={13} className="muted" />
-            <span className="dk-label grow">Environment</span>
-            <Button size="sm" variant="ghost" onClick={() => setEnvOpen(true)}>
-              Manage
-            </Button>
-          </div>
-          {s.envs.length ? (
-            <Chips value={s.activeEnv ?? undefined} onChange={(n) => s.setActiveEnv(n)} options={s.envs.map((e) => ({ value: e.name, label: e.name }))} ariaLabel="Active environment" />
-          ) : (
-            <span className="muted small">No environments yet.</span>
-          )}
-        </div>
         <div className="grow" style={{ minHeight: 0 }}>
           <Tabs
             value={sideTab}
             onChange={setSideTab}
+            variant="header"
             actions={
               <>
                 <IconButton label="Import" size="sm" onClick={() => setImportOpen(true)}>
@@ -210,7 +211,6 @@ export default function ApiModule() {
               {
                 value: "collections",
                 label: "Collections",
-                icon: <FolderTree size={13} />,
                 content: tree.length ? (
                   <div style={{ padding: 6 }}>
                     <Tree
@@ -245,7 +245,6 @@ export default function ApiModule() {
               {
                 value: "history",
                 label: "History",
-                icon: <History size={13} />,
                 count: s.history.length,
                 content: s.history.length ? (
                   <div className="col" style={{ padding: 6, gap: 2 }}>
@@ -268,54 +267,76 @@ export default function ApiModule() {
     </Panel>
   );
 
-  const requestPane = req && (
-    <div className="col fill" style={{ gap: 0, background: "var(--bg-surface)" }}>
-      <div className="row" style={{ padding: 10, gap: 8, borderBottom: "1px solid var(--border-subtle)" }}>
-        <Select value={req.kind} onChange={(kind) => update({ kind, method: kind === "graphql" ? "POST" : req.method })} options={KIND_OPTIONS} width={104} size="sm" ariaLabel="Request kind" />
-        {(req.kind === "http" || req.kind === "graphql") && <Select value={req.method} onChange={(method) => update({ method })} options={METHODS.map((m) => ({ value: m, label: <MethodBadge method={m} />, text: m }))} width={88} size="sm" ariaLabel="Method" />}
-        <Input
-          mono
-          wrapperClassName="grow"
-          value={req.url}
-          placeholder={req.kind === "ws" ? "wss://echo.example/ws" : "https://api.example.com/v1/users or paste a cURL command"}
-          aria-label="URL"
-          onChange={(e) => update({ url: e.target.value, params: paramsFromUrl(e.target.value) })}
-          onPaste={(e) => {
-            const t = e.clipboardData.getData("text");
-            if (t.trim().startsWith("curl ")) {
-              e.preventDefault();
-              try {
-                const parsed = parseCurl(t);
-                update({ ...parsed, id: req.id, file: req.file, name: req.file ? req.name : parsed.name });
-                toast.success("Imported cURL command");
-              } catch (err) {
-                toast.error("Could not parse cURL", errorText(err));
+  // The request bar spans the whole workbench (request editor + response), like Postman's.
+  const requestBar = req && (
+    <div className="col" style={{ gap: 0, borderBottom: "1px solid var(--border-subtle)", flex: "none", paddingBottom: req.url.includes("{{") ? 2 : 6 }}>
+      <div className="row" style={{ padding: "6px 10px 2px", gap: 6 }}>
+        <div className="dk-reqbar">
+          <Select variant="ghost" value={req.kind} onChange={(kind) => update({ kind, method: kind === "graphql" ? "POST" : req.method })} options={KIND_OPTIONS} width={68} size="sm" ariaLabel="Request kind" />
+          {(req.kind === "http" || req.kind === "graphql") && <Select variant="ghost" value={req.method} onChange={(method) => update({ method })} options={METHODS.map((m) => ({ value: m, label: <MethodBadge method={m} />, text: m }))} width={80} size="sm" ariaLabel="Method" />}
+          <Input
+            mono
+            value={req.url}
+            placeholder={req.kind === "ws" ? "wss://echo.example/ws" : "https://api.example.com/v1/users or paste a cURL command"}
+            aria-label="URL"
+            onChange={(e) => update({ url: e.target.value, params: paramsFromUrl(e.target.value) })}
+            onPaste={(e) => {
+              const t = e.clipboardData.getData("text");
+              if (t.trim().startsWith("curl ")) {
+                e.preventDefault();
+                try {
+                  const parsed = parseCurl(t);
+                  update({ ...parsed, id: req.id, file: req.file, name: req.file ? req.name : parsed.name });
+                  flashStatus("Imported cURL command");
+                } catch (err) {
+                  toast.error("Could not parse cURL", errorText(err));
+                }
               }
-            }
-          }}
-          onKeyDown={(e) => e.key === "Enter" && send()}
-        />
-        {req.kind === "ws" || req.kind === "sse" ? (
-          <Button variant={tab.connected ? "danger" : "primary"} icon={tab.connected ? <Unplug size={14} /> : <Plug size={14} />} onClick={() => send()}>
-            {tab.connected ? "Disconnect" : "Connect"}
-          </Button>
-        ) : tab.sending ? (
-          <Button icon={<Square size={12} />} onClick={() => http.cancel(req.id)}>
-            Cancel
-          </Button>
-        ) : (
-          <Button variant="primary" icon={<Send size={14} />} onClick={() => send()} data-testid="send">
-            Send
-          </Button>
-        )}
+            }}
+            onKeyDown={(e) => e.key === "Enter" && send()}
+          />
+          {req.kind === "ws" || req.kind === "sse" ? (
+            <Button variant={tab.connected ? "danger" : "primary"} icon={tab.connected ? <Unplug size={14} /> : <Plug size={14} />} onClick={() => send()}>
+              {tab.connected ? "Disconnect" : "Connect"}
+            </Button>
+          ) : tab.sending ? (
+            <Button icon={<Square size={12} />} onClick={() => http.cancel(req.id)}>
+              Cancel
+            </Button>
+          ) : (
+            <Button variant="primary" icon={<Send size={14} />} onClick={() => send()} data-testid="send">
+              Send
+            </Button>
+          )}
+        </div>
         <IconButton label="Save" shortcut="Mod+S" onClick={() => save()}>
           <Save size={15} />
         </IconButton>
         <IconButton label="Copy as cURL" onClick={copyCurl}>
           <Copy size={15} />
         </IconButton>
+        <Select
+          variant="ghost"
+          size="sm"
+          value={s.activeEnv ?? undefined}
+          onChange={(n) => s.setActiveEnv(n)}
+          options={s.envs.map((e) => ({ value: e.name, label: e.name, icon: <Globe2 size={12} /> }))}
+          placeholder="No environment"
+          searchable
+          searchPlaceholder="Find environment…"
+          ariaLabel="Environment"
+          footer={
+            <Button size="sm" variant="ghost" icon={<Globe2 size={12} />} onClick={() => setEnvOpen(true)}>
+              Manage environments…
+            </Button>
+          }
+        />
       </div>
-      <ResolvedUrl req={req} onManageEnv={() => setEnvOpen(true)} />
+      <ResolvedUrl req={req} />
+    </div>
+  );
+  const requestPane = req && (
+    <div className="col fill" style={{ gap: 0, background: "var(--bg-surface)" }}>
       <div className="grow" style={{ minHeight: 0 }}>
         <RequestEditor key={req.id} req={req} onChange={(p) => update(p.params ? { ...p, url: urlWithParams(req.url, p.params) } : p)} />
       </div>
@@ -323,10 +344,10 @@ export default function ApiModule() {
   );
 
   const responsePane = tab && (
-    <div className="col fill" style={{ gap: 0, background: "var(--bg-surface)" }}>
+    <div className="col fill" style={{ gap: 0, background: "var(--bg-surface)" }} data-testid="response-pane">
       {req && (req.kind === "ws" || req.kind === "sse") ? (
         <>
-          <div className="row" style={{ padding: "8px 12px", borderBottom: "1px solid var(--border-subtle)", minHeight: 42 }}>
+          <div className="row" style={{ padding: "0 12px", borderBottom: "1px solid var(--border-subtle)", minHeight: 35 }}>
             <Badge tone={tab.connected ? "success" : "neutral"}>{tab.connected ? "CONNECTED" : "IDLE"}</Badge>
             <span className="small muted">{tab.log.filter((l) => l.kind === "message").length} received</span>
             <span className="grow" />
@@ -352,28 +373,27 @@ export default function ApiModule() {
           </Callout>
         </div>
       ) : tab.response ? (
-        <>
-          <div className="row" style={{ padding: "8px 12px", borderBottom: "1px solid var(--border-subtle)", minHeight: 42, gap: 10 }} data-testid="response-meta">
-            <Badge tone={statusTone(tab.response.status)}>
-              {tab.response.status} {tab.response.statusText}
-            </Badge>
-            <span className="small">
-              <span className="muted">Time </span>
-              <b className="mono">{fmtMs(tab.response.timing.totalMs)}</b>
+        <div className="grow" style={{ minHeight: 0 }}>
+        <ResponseView
+          res={tab.response}
+          curl={tab.wire ? toCurl(tab.wire) : ""}
+          meta={
+            <span className="dk-pills" data-testid="response-meta" title={`${tab.response.status} ${tab.response.statusText} · ${fmtMs(tab.response.timing.totalMs)} · ${fmtBytes(tab.response.decodedSize)} · ${tab.response.httpVersion}`}>
+              <Badge tone={statusTone(tab.response.status)}>
+                {tab.response.status} {tab.response.statusText}
+              </Badge>
+              <span>{fmtMs(tab.response.timing.totalMs)}</span>
+              <span className="dk-pill-sep">·</span>
+              <span>{fmtBytes(tab.response.decodedSize)}</span>
+              <span className="dk-pill-sep dk-pill-optional">·</span>
+              <span className="dk-pill-optional">{tab.response.httpVersion}</span>
+              {tab.response.truncated && <Badge tone="warning">TRUNCATED</Badge>}
             </span>
-            <span className="small">
-              <span className="muted">Size </span>
-              <b className="mono">{fmtBytes(tab.response.decodedSize)}</b>
-            </span>
-            <span className="small muted">{tab.response.httpVersion}</span>
-            {tab.response.truncated && <Badge tone="warning">TRUNCATED</Badge>}
-          </div>
-          <div className="grow" style={{ minHeight: 0 }}>
-            <ResponseView res={tab.response} curl={tab.wire ? toCurl(tab.wire) : ""} />
-          </div>
-        </>
+          }
+        />
+        </div>
       ) : (
-        <EmptyState icon={<Send size={20} />} title="No response yet" description={<>Press <Kbd keys="Mod+Enter" /> to send.</>} />
+        <EmptyState size="sm" icon={<Send size={24} />} title={<>Send with <Kbd keys="Mod+Enter" /></>} />
       )}
     </div>
   );
@@ -414,10 +434,21 @@ export default function ApiModule() {
         </IconButton>
       </Toolbar>
       <div className="grow" style={{ minHeight: 0 }}>
-        <Split id="api-main" sizes={["20%", "44%", "36%"]} minSizes={["12%", "25%", "20%"]}>
+        <Split id="api-main" sizes={["19%", "81%"]} minSizes={["12%", "50%"]}>
           {sidebar}
-          {requestPane ?? <EmptyState title="No request open" />}
-          {responsePane ?? <span />}
+          {req ? (
+            <div className="col fill" style={{ gap: 0, background: "var(--bg-surface)" }}>
+              {requestBar}
+              <div className="grow" style={{ minHeight: 0 }}>
+                <Split id="api-work" sizes={["45%", "55%"]} minSizes={["25%", "25%"]}>
+                  {requestPane}
+                  {responsePane ?? <span />}
+                </Split>
+              </div>
+            </div>
+          ) : (
+            <EmptyState title="No request open" />
+          )}
         </Split>
       </div>
       <EnvDrawer open={envOpen} onOpenChange={setEnvOpen} />
@@ -452,7 +483,7 @@ function WsComposer({ id, disabled }: { id: string; disabled: boolean }) {
  * The URL exactly as it will be sent, with the environment it comes from. Values from the keychain or
  * from token files are masked, so a secret never appears on screen; unresolved variables are flagged.
  */
-function ResolvedUrl({ req, onManageEnv }: { req: ApiRequest; onManageEnv: () => void }) {
+function ResolvedUrl({ req }: { req: ApiRequest }) {
   const { envs, activeEnv, runtime } = useApi();
   const [resolved, setResolved] = useState<{ url: string; missing: string[] } | null>(null);
   useEffect(() => {
@@ -474,16 +505,11 @@ function ResolvedUrl({ req, onManageEnv }: { req: ApiRequest; onManageEnv: () =>
     };
   }, [req.url, req.params, req.auth, req.kind, envs, activeEnv, runtime]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!req.url.includes("{{") || !resolved) return null;
+  const bad = resolved.missing.length > 0;
+  const text = bad ? `${resolved.url}   (missing ${resolved.missing.join(", ")})` : resolved.url;
   return (
-    <div className="row small" style={{ padding: "0 10px 8px", gap: 8, borderBottom: "1px solid var(--border-subtle)", minWidth: 0 }} data-testid="resolved-url">
-      <button className="dk-chip" aria-checked="true" onClick={onManageEnv} title="Variables come from this environment. Click to manage environments.">
-        {activeEnv ?? "no environment"}
-      </button>
-      <span className="mono muted" style={{ flex: "none" }}>→</span>
-      <span className="mono dk-selectable" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: resolved.missing.length ? "var(--danger)" : "var(--text-secondary)" }} title={resolved.url}>
-        {resolved.url}
-      </span>
-      {resolved.missing.length > 0 && <Badge tone="danger">missing {resolved.missing.join(", ")}</Badge>}
+    <div className="mono dk-selectable" style={{ height: 20, lineHeight: "20px", padding: "0 12px", fontSize: "var(--text-xs)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: bad ? "var(--danger)" : "var(--text-muted)", flex: "none" }} title={text} data-testid="resolved-url">
+      → {text}
     </div>
   );
 }

@@ -208,7 +208,7 @@ await waitFor(() => $('[data-testid="response-meta"]', api)?.textContent.include
 await check("api: imported cURL request runs (POST /echo)", api.textContent.includes("imported"));
 
 /* ---------- API: binary responses and file uploads ---------- */
-const respPane = () => $('[data-testid="response-meta"]', api)?.parentElement;
+const respPane = () => $('[data-testid="response-pane"]', api);
 async function sendTab(name, timeout = 20000) {
   press(tabIn(api, name));
   await sleep(250);
@@ -368,12 +368,14 @@ const runSql = async () => {
 };
 await connectDb("Shop (PostgreSQL)");
 await runSql();
-await check("db/postgres: seed script ran (6 statements → result tabs)", $$('[role="tab"]', dbv).filter((t) => /Statement|Result/.test(t.textContent)).length === 6);
+// Only the one statement with rows gets a grid; the footer counts every statement of the script.
+await check("db/postgres: seed script ran (6 statements, last result shown)", $('[data-testid="db-result-meta"]', dbv).textContent.includes("6 statements") && !$$('[role="tab"]', dbv).some((t) => /Statement|Result/.test(t.textContent)));
 await check("db/postgres: aggregate shows 4 customers", $('[data-testid="db-result-meta"]', dbv).textContent.includes("4"));
 {
   const grid = $(".dk-grid", dbv).getBoundingClientRect();
-  const list = $(".dk-tablist", $('[data-testid="db-result-meta"]', dbv).parentElement).getBoundingClientRect();
-  await check(`layout: result grid starts right under its tab row (gap ${Math.round(grid.top - list.bottom)} px)`, Math.abs(grid.top - list.bottom) < 4);
+  const pane = $('[data-testid="db-results"]', dbv).getBoundingClientRect();
+  const foot = $('[data-testid="db-result-meta"]', dbv).getBoundingClientRect();
+  await check(`layout: result grid fills its pane, footer right under it (top gap ${Math.round(grid.top - pane.top)} px, bottom gap ${Math.round(foot.top - grid.bottom)} px)`, Math.abs(grid.top - pane.top) < 4 && Math.abs(foot.top - grid.bottom) < 4);
 }
 await snap("10-db-postgres-query");
 // Open the orders table from the schema tree (editable: has a primary key) and edit one cell.
@@ -426,7 +428,10 @@ await waitFor(() => $$('[data-testid="redis-keys"] .dk-tree-row', rv).length ===
 press(byText('[data-testid="redis-keys"] .dk-tree-row', "user:1", rv));
 await waitFor(() => $('[data-testid="redis-value"]', rv)?.textContent.includes("Ada Lovelace"), "hash value");
 await check("redis: hash viewer shows fields", true);
-const cmd = $('input[aria-label="Redis command"]', rv);
+// The CLI is a bottom panel, closed by default: open it from the toolbar.
+await check("redis: CLI panel starts closed", !$('input[aria-label="Redis command"]', rv));
+press($('[data-testid="redis-cli-toggle"]', rv));
+const cmd = await waitFor(() => $('input[aria-label="Redis command"]', rv), "redis CLI panel");
 setInput(cmd, "ZRANGE leaderboard 0 -1 WITHSCORES");
 key(cmd, "Enter");
 await waitFor(() => $('[data-testid="redis-console"]', rv).textContent.includes("margaret"), "console reply");
@@ -476,7 +481,14 @@ const pick = async (root, label, text) => {
 };
 const mqttRows = () => $$('[data-testid="mqtt-messages"] .dk-grid-row', mv);
 const mqttRow = (text) => mqttRows().find((r) => r.textContent.includes(text));
-const mqttCount = (what) => Number(($('[data-testid="mqtt-count"]', mv)?.textContent.match(new RegExp(`([\\d,]+) ${what}`))?.[1] ?? "0").replace(/,/g, ""));
+// The counters live in the shell status bar, outside the module view.
+const mqttCount = (what) => Number(($('[data-testid="mqtt-count"]')?.textContent.match(new RegExp(`([\\d,]+) ${what}`))?.[1] ?? "0").replace(/,/g, ""));
+// The publish composer is docked under the message list; open it when it is collapsed.
+const openComposer = async () => {
+  const t = await waitFor(() => $('[data-testid="mqtt-composer-toggle"]', mv), "publish composer");
+  if (t.getAttribute("aria-expanded") !== "true") press(t);
+  await waitFor(() => $('[data-testid="mqtt-publish"]', mv), "composer open");
+};
 const subscribeTo = async (filter, qosLabel) => {
   setInput(await waitFor(() => $('input[aria-label="Topic filter"]', mv), "topic filter input"), filter);
   press(byText('[aria-label="Subscription QoS"] [role="radio"]', qosLabel, mv));
@@ -493,13 +505,12 @@ const sub = await subscribeTo("devkit/e2e/#", "QoS 1");
 await check("mqtt: subscription granted QoS 1", sub.textContent.includes("q1"));
 await waitFor(() => mqttRow("devkit/e2e/config"), "retained message", 10000);
 await check("mqtt: retained message delivered on subscribe and marked", mqttRow("devkit/e2e/config").textContent.includes("yes"));
-press(tabIn(mv, "Publish"));
+await openComposer();
 setInput(await waitFor(() => $('input[aria-label="Publish topic"]', mv), "publish topic"), "devkit/e2e/orders/42");
 await sleep(100);
 press($('[data-testid="mqtt-publish"]', mv));
 await waitFor(() => byText(".dk-callout", "Published", mv), "published");
 await snap("36-mqtt-publish");
-press(tabIn(mv, "Messages"));
 await waitFor(() => mqttRow("devkit/e2e/orders/42"), "own publish received", 10000);
 await check("mqtt: publish from the UI arrives on the subscription", true);
 const receivedBefore = mqttCount("received");
@@ -545,10 +556,9 @@ await check("mqtt/read-only: backend refuses to publish", refused.includes("read
 press(mqttRow("devkit/e2e/heartbeat").querySelector(".dk-grid-cell"));
 await sleep(300);
 await snap("37-mqtt-tls-ssh-readonly");
-press(tabIn(mv, "Publish"));
+await openComposer();
 await sleep(200);
 await check("mqtt/read-only: publish button disabled with a warning", $('[data-testid="mqtt-publish"]', mv).disabled && !!byText(".dk-callout", "read-only", mv));
-press(tabIn(mv, "Messages"));
 press($('[data-testid="mqtt-disconnect"]', mv));
 await waitFor(() => !byText(".dk-badge", "Connected", mv), "mqtt disconnected");
 

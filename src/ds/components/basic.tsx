@@ -144,7 +144,15 @@ export function Progress({ value }: { value: number }) {
   );
 }
 
-export function EmptyState({ icon, title, description, action }: { icon?: ReactNode; title: string; description?: ReactNode; action?: ReactNode }) {
+export function EmptyState({ icon, title, description, action, size }: { icon?: ReactNode; title: ReactNode; description?: ReactNode; action?: ReactNode; size?: "sm" }) {
+  if (size === "sm")
+    return (
+      <div className="dk-empty" data-size="sm">
+        {icon}
+        <div>{title}</div>
+        {action}
+      </div>
+    );
   return (
     <div className="dk-empty">
       {icon && <div className="dk-empty-icon">{icon}</div>}
@@ -196,15 +204,26 @@ export function ToolbarSeparator() {
 export function Panel({ title, actions, children, className }: { title?: ReactNode; actions?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={"dk-panel " + (className ?? "")}>
-      {(title || actions) && (
-        <header className="dk-panel-header">
-          <span className="grow">{title}</span>
-          {actions}
-        </header>
-      )}
+      {(title || actions) && <PanelHeader title={title} actions={actions} />}
       <div className="dk-panel-body">{children}</div>
     </section>
   );
+}
+
+/** The one header row every left panel starts with: 36 px, title on the left, actions on the right. */
+export function PanelHeader({ title, actions, children }: { title?: ReactNode; actions?: ReactNode; children?: ReactNode }) {
+  return (
+    <header className="dk-panel-header">
+      {title !== undefined && <span className="dk-panel-title grow">{title}</span>}
+      {children}
+      {actions}
+    </header>
+  );
+}
+
+/** A small coloured dot for connection state in lists and the status bar. */
+export function StatusDot({ tone = "neutral" }: { tone?: "neutral" | "success" | "warning" | "danger" }) {
+  return <span className="dk-dot" data-tone={tone} aria-hidden />;
 }
 
 export function StatusBar({ children }: { children: ReactNode }) {
