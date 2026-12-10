@@ -1,3 +1,4 @@
+import { looksScriptRendered } from "./preview-hints";
 import { useEffect, useState, type ReactNode } from "react";
 import { Callout } from "../../ds";
 import { withBase, type PreviewKind } from "./binary";
@@ -78,6 +79,13 @@ export function BodyPreview({ kind, mime, bytes, html, baseUrl }: { kind: Previe
       {error && (
         <div style={{ padding: 10 }}>
           <Callout tone="warning">{error}</Callout>
+        </div>
+      )}
+      {kind === "html" && html !== undefined && looksScriptRendered(html) && (
+        <div style={{ padding: 10 }}>
+          <Callout tone="info">
+            This page builds its content with JavaScript (a single-page app), so the preview is empty: scripts are blocked here for safety. Use <b>Pretty</b> or <b>Raw</b> to read the HTML. An API endpoint usually returns JSON instead: check the URL and environment.
+          </Callout>
         </div>
       )}
       <div className="grow" style={{ minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: fill ? 0 : 12, background: "var(--bg-sunken)", overflow: "auto" }}>

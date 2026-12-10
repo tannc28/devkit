@@ -315,6 +315,7 @@ export default function ApiModule() {
           <Copy size={15} />
         </IconButton>
       </div>
+      <ResolvedUrl req={req} onManageEnv={() => setEnvOpen(true)} />
       <div className="grow" style={{ minHeight: 0 }}>
         <RequestEditor key={req.id} req={req} onChange={(p) => update(p.params ? { ...p, url: urlWithParams(req.url, p.params) } : p)} />
       </div>
@@ -446,3 +447,43 @@ function WsComposer({ id, disabled }: { id: string; disabled: boolean }) {
   );
 }
 
+
+/**
+ * The URL exactly as it will be sent, with the environment it comes from. Values from the keychain or
+ * from token files are masked, so a secret never appears on screen; unresolved variables are flagged.
+ */
+function ResolvedUrl({ req, onManageEnv }: { req: ApiRequest; onManageEnv: () => void }) {
+  const { envs, activeEnv, runtime } = useApi();
+  const [resolved, setResolved] = useState<{ url: string; missing: string[] } | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const t = setTimeout(async () => {
+      const vars = await useApi.getState().vars();
+      const env = envs.find((e) => e.name === activeEnv);
+      for (const k of [...Object.keys(env?.secrets ?? {}), ...Object.keys(env?.files ?? {})]) if (k in vars) vars[k] = "••••";
+      try {
+        const { wire, missing } = resolveRequest({ ...req, kind: req.kind === "ws" ? "ws" : "http", body: { type: "none", text: "", form: [] }, pre: [] }, vars);
+        if (alive) setResolved({ url: wire.url, missing });
+      } catch {
+        if (alive) setResolved(null);
+      }
+    }, 150);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [req.url, req.params, req.auth, req.kind, envs, activeEnv, runtime]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!req.url.includes("{{") || !resolved) return null;
+  return (
+    <div className="row small" style={{ padding: "0 10px 8px", gap: 8, borderBottom: "1px solid var(--border-subtle)", minWidth: 0 }} data-testid="resolved-url">
+      <button className="dk-chip" aria-checked="true" onClick={onManageEnv} title="Variables come from this environment. Click to manage environments.">
+        {activeEnv ?? "no environment"}
+      </button>
+      <span className="mono muted" style={{ flex: "none" }}>→</span>
+      <span className="mono dk-selectable" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: resolved.missing.length ? "var(--danger)" : "var(--text-secondary)" }} title={resolved.url}>
+        {resolved.url}
+      </span>
+      {resolved.missing.length > 0 && <Badge tone="danger">missing {resolved.missing.join(", ")}</Badge>}
+    </div>
+  );
+}
