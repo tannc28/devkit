@@ -157,6 +157,7 @@ export function ConnectionDialog({ conn, onClose, onSave }: { conn: SavedConn; o
                 </Field>
               </div>
             </div>
+            <Toggle checked={!!cfg.readOnly} onChange={(readOnly) => set({ readOnly })} label="Read-only session (recommended for shared environments)" />
             <Toggle checked={!!ssh} onChange={(on) => set({ ssh: on ? { host: "", port: 22, user: "", auth: "password" } : null })} label="Connect through an SSH tunnel" />
             {ssh && (
               <div className="dk-card col" style={{ gap: 12, padding: 14 }}>

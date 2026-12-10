@@ -24,7 +24,10 @@ pub async fn connect(cfg: &DbConfig) -> AppResult<MyConn> {
         "verify-full" => b = b.ssl_opts(SslOpts::default()),
         _ => b = b.ssl_opts(SslOpts::default().with_danger_accept_invalid_certs(true).with_danger_skip_domain_validation(true)),
     }
-    let conn = Conn::new(b).await?;
+    let mut conn = Conn::new(b).await?;
+    if cfg.read_only {
+        conn.query_drop("SET SESSION TRANSACTION READ ONLY").await?;
+    }
     Ok(MyConn { conn: tokio::sync::Mutex::new(conn) })
 }
 

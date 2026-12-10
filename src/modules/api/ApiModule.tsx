@@ -269,8 +269,8 @@ export default function ApiModule() {
   const requestPane = req && (
     <div className="col fill" style={{ gap: 0, background: "var(--bg-surface)" }}>
       <div className="row" style={{ padding: 10, gap: 8, borderBottom: "1px solid var(--border-subtle)" }}>
-        <Select value={req.kind} onChange={(kind) => update({ kind, method: kind === "graphql" ? "POST" : req.method })} options={KIND_OPTIONS} width={118} ariaLabel="Request kind" />
-        {(req.kind === "http" || req.kind === "graphql") && <Select value={req.method} onChange={(method) => update({ method })} options={METHODS.map((m) => ({ value: m, label: <MethodBadge method={m} />, text: m }))} width={100} ariaLabel="Method" />}
+        <Select value={req.kind} onChange={(kind) => update({ kind, method: kind === "graphql" ? "POST" : req.method })} options={KIND_OPTIONS} width={104} size="sm" ariaLabel="Request kind" />
+        {(req.kind === "http" || req.kind === "graphql") && <Select value={req.method} onChange={(method) => update({ method })} options={METHODS.map((m) => ({ value: m, label: <MethodBadge method={m} />, text: m }))} width={88} size="sm" ariaLabel="Method" />}
         <Input
           mono
           wrapperClassName="grow"
@@ -401,7 +401,7 @@ export default function ApiModule() {
         </IconButton>
       </Toolbar>
       <div className="grow" style={{ minHeight: 0 }}>
-        <Split id="api-main" sizes={["23%", "39%", "38%"]} minSizes={["12%", "25%", "20%"]}>
+        <Split id="api-main" sizes={["20%", "44%", "36%"]} minSizes={["12%", "25%", "20%"]}>
           {sidebar}
           {requestPane ?? <EmptyState title="No request open" />}
           {responsePane ?? <span />}

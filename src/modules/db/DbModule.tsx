@@ -6,6 +6,7 @@ import { Badge, Button, Callout, confirmDialog, ContextMenu, DataGrid, Dialog, E
 import { CodeEditor } from "../../ds/components/code";
 import { db, errorText, files, secrets, type DbSchema, type DbValue, type ResultSet, type RowEdit } from "../../lib/ipc";
 import { useSettings } from "../../lib/settings";
+import { loadWorkspaceConnections, mergeConnections } from "../../lib/connections";
 import { toCsv } from "./export";
 import { ConnectionDialog, connStore, newConn, type SavedConn } from "./ConnectionDialog";
 
@@ -18,6 +19,9 @@ interface EditTarget {
 
 export default function DbModule() {
   const [conns, setConns] = useState<SavedConn[]>(connStore.load);
+  useEffect(() => {
+    loadWorkspaceConnections<typeof conns[number]["config"]>("db").then((ws) => ws.length && setConns((cur) => mergeConnections(cur, ws)));
+  }, []);
   const [activeId, setActiveId] = useState<string | null>(conns[0]?.id ?? null);
   const [connected, setConnected] = useState<Record<string, { version: string; via: string | null }>>({});
   const [connecting, setConnecting] = useState<string | null>(null);
@@ -113,7 +117,7 @@ export default function DbModule() {
   useEffect(() => localStorage.setItem("devkit.db.sql", JSON.stringify(sql)), [sql]);
 
   const current = results[Number(resultTab)];
-  const editable = !!(target && current && current.columns.length && target.pk.every((k) => current.columns.some((c) => c.name === k)));
+  const editable = !active?.config.readOnly && !!(target && current && current.columns.length && target.pk.every((k) => current.columns.some((c) => c.name === k)));
 
   const buildEdits = (): RowEdit[] => {
     if (!target || !current) return [];
@@ -296,6 +300,7 @@ export default function DbModule() {
           <>
             <span className="dk-toolbar-title">{active.name}</span>
             {isConnected ? <Badge tone="success">connected</Badge> : <Badge>offline</Badge>}
+            {active.config.readOnly && <Badge tone="warning">read-only</Badge>}
             {activeId && connected[activeId]?.via && (
               <Badge tone="info" title={connected[activeId].via!}>
                 <ShieldCheck size={10} /> SSH

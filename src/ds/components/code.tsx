@@ -48,7 +48,7 @@ const highlight = HighlightStyle.define([
   { tag: [t.bool, t.null, t.atom], color: "var(--syntax-null)" },
   { tag: [t.comment, t.lineComment, t.blockComment], color: "var(--syntax-comment)", fontStyle: "italic" },
   { tag: [t.typeName, t.className, t.tagName], color: "var(--syntax-key)" },
-  { tag: [t.function(t.variableName)], color: "var(--accent-text)" },
+  { tag: [t.function(t.variableName)], color: "var(--syntax-function)" },
 ]);
 
 /** Highlights {{var}} template placeholders in any language. */

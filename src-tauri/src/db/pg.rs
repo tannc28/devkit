@@ -39,6 +39,9 @@ pub async fn connect(cfg: &DbConfig) -> AppResult<PgConn> {
         tokio::spawn(conn);
         (client, Some(tls))
     };
+    if cfg.read_only {
+        client.batch_execute("SET default_transaction_read_only = on").await?;
+    }
     let cancel = client.cancel_token();
     Ok(PgConn { client, cancel, tls, lock: tokio::sync::Mutex::new(()) })
 }

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { files, secrets, type HttpResponseWire, type RtEvent } from "../../lib/ipc";
 import { useSettings } from "../../lib/settings";
-import { envFromYaml, envToYaml, newRequest, requestFromYaml, requestToYaml, slug, type ApiRequest, type Environment } from "./model";
+import { envFromYaml, envToYaml, valueFromFile, newRequest, requestFromYaml, requestToYaml, slug, type ApiRequest, type Environment } from "./model";
 import type { Vars } from "./template";
 
 export interface HistoryEntry {
@@ -189,6 +189,11 @@ export const useApi = create<ApiStore>((set, get) => ({
     const out: Vars = {};
     if (env) {
       for (const v of env.variables) if (v.enabled && v.key && !env.secrets[v.key]) out[v.key] = v.value;
+      for (const [k, src] of Object.entries(env.files ?? {})) {
+        const text = await files.readAny(src.path).catch(() => null);
+        const val = text === null ? undefined : valueFromFile(text, src.key);
+        if (val !== undefined) out[k] = val;
+      }
       for (const [k, name] of Object.entries(env.secrets)) {
         const val = await secrets.get(name).catch(() => null);
         if (val !== null) out[k] = val;

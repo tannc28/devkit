@@ -113,7 +113,15 @@ pub fn ws_rename(root: String, from: String, to: String) -> AppResult<()> {
 /// Reads any file the user picked in a native dialog (imports).
 #[tauri::command]
 pub fn read_text_file(path: String) -> AppResult<String> {
-    Ok(std::fs::read_to_string(path)?)
+    Ok(std::fs::read_to_string(expand_home(&path))?)
+}
+
+/// `~/x` → `$HOME/x`.
+pub fn expand_home(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(path),
+    }
 }
 
 #[tauri::command]

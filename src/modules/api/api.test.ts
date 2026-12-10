@@ -170,3 +170,18 @@ describe("resolveRequest", () => {
     expect(wire.headers).toContainEqual(["Authorization", "Basic YTpi"]);
   });
 });
+
+import { valueFromFile } from "./model";
+describe("environment file variables", () => {
+  it("reads KEY=value lines and whole files", () => {
+    const text = "# token file\nDEV=aaa\nexport SIT=\"bbb.ccc\"\nUAT = 'u'\n";
+    expect(valueFromFile(text, "SIT")).toBe("bbb.ccc");
+    expect(valueFromFile(text, "UAT")).toBe("u");
+    expect(valueFromFile(text, "PROD")).toBeUndefined();
+    expect(valueFromFile("  glpat-xyz\n")).toBe("glpat-xyz");
+    const e = envFromYaml("name: sit\nvariables:\n  - baseUrl: https://x\nfiles:\n  token: { path: ~/t.env, key: SIT }\n");
+    expect(e.files).toEqual({ token: { path: "~/t.env", key: "SIT" } });
+    expect(e.variables.map((v) => v.key)).toEqual(["baseUrl", "token"]);
+    expect(envToYaml(e)).toContain("key: SIT");
+  });
+});

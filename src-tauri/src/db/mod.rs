@@ -36,6 +36,9 @@ pub struct DbConfig {
     /// "disable" (default), "require" (TLS without verification) or "verify-full".
     pub ssl: Option<String>,
     pub ssh: Option<SshConfig>,
+    /// Session is read-only (for shared environments): writes fail on the server, row edits are refused.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 impl DbConfig {
@@ -145,6 +148,7 @@ pub enum Conn {
 pub struct Entry {
     pub conn: Conn,
     pub kind: DbKind,
+    pub read_only: bool,
     pub _tunnel: Option<Tunnel>,
 }
 
@@ -190,7 +194,7 @@ pub async fn db_connect(state: tauri::State<'_, DbState>, id: String, config: Db
             (Conn::Lite(c), v)
         }
     };
-    let entry = Arc::new(Entry { conn, kind: cfg.kind, _tunnel: tunnel });
+    let entry = Arc::new(Entry { conn, kind: cfg.kind, read_only: cfg.read_only, _tunnel: tunnel });
     state.conns.lock().unwrap().insert(id, entry);
     Ok(ConnectInfo { server_version: version, via_ssh: via })
 }
@@ -324,6 +328,9 @@ pub async fn db_apply_edits(state: tauri::State<'_, DbState>, id: String, edits:
     let statements = edits.iter().map(|x| edit_sql(e.kind, x)).collect::<AppResult<Vec<_>>>()?;
     if dry_run {
         return Ok(EditOutcome { statements, applied: false });
+    }
+    if e.read_only {
+        return Err(AppError::msg("this connection is read-only"));
     }
     match &e.conn {
         Conn::Pg(c) => c.run_in_tx(&statements).await?,

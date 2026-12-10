@@ -54,6 +54,8 @@ export interface Environment {
   variables: KV[];
   /** variable name → keychain secret name */
   secrets: Record<string, string>;
+  /** variable name → file read at send time (for tokens that rotate); `key` picks one KEY=value line. */
+  files?: Record<string, { path: string; key?: string }>;
 }
 
 export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
@@ -157,6 +159,8 @@ export function requestFromYaml(text: string, file?: string): ApiRequest {
 export function envToYaml(e: Environment): string {
   const doc: Record<string, unknown> = { name: e.name, variables: kvOut(e.variables.filter((v) => !e.secrets[v.key])) };
   if (Object.keys(e.secrets).length) doc.secrets = e.secrets;
+  if (e.files && Object.keys(e.files).length) doc.files = e.files;
+  doc.variables = (doc.variables as unknown[]).filter((v) => !Object.keys(e.files ?? {}).includes(Object.keys(v as object)[0]));
   return YAML.stringify(doc, { lineWidth: 0 });
 }
 
@@ -165,7 +169,19 @@ export function envFromYaml(text: string, file?: string): Environment {
   const secrets: Record<string, string> = d.secrets ?? {};
   const vars = kvIn(d.variables);
   for (const k of Object.keys(secrets)) if (!vars.some((v) => v.key === k)) vars.push({ key: k, value: "", enabled: true, secret: true });
-  return { name: d.name ?? file ?? "env", variables: vars.map((v) => ({ ...v, secret: !!secrets[v.key] })), secrets, file };
+  const fileVars: Record<string, { path: string; key?: string }> = d.files ?? {};
+  for (const k of Object.keys(fileVars)) if (!vars.some((v) => v.key === k)) vars.push({ key: k, value: "", enabled: true });
+  return { name: d.name ?? file ?? "env", variables: vars.map((v) => ({ ...v, secret: !!secrets[v.key] })), secrets, files: fileVars, file };
+}
+
+/** Reads one value from a dotenv-style file (KEY=value lines, # comments, optional quotes). Without `key` the whole file is the value. */
+export function valueFromFile(text: string, key?: string): string | undefined {
+  if (!key) return text.trim();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([\w.-]+)\s*=\s*(.*)$/.exec(line);
+    if (m && m[1] === key) return m[2].trim().replace(/^(["'])(.*)\1$/, "$2");
+  }
+  return undefined;
 }
 
 export function slug(s: string): string {

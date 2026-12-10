@@ -12,7 +12,12 @@ pub struct LiteConn {
 
 pub async fn connect(cfg: &DbConfig) -> AppResult<LiteConn> {
     let path = cfg.path.clone().filter(|p| !p.is_empty()).ok_or_else(|| AppError::msg("SQLite needs a file path (or :memory:)"))?;
-    let conn = tokio::task::spawn_blocking(move || Connection::open(path)).await.map_err(|e| AppError::msg(e.to_string()))??;
+    let ro = cfg.read_only;
+    let conn = tokio::task::spawn_blocking(move || {
+        if ro { Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) } else { Connection::open(path) }
+    })
+    .await
+    .map_err(|e| AppError::msg(e.to_string()))??;
     Ok(LiteConn { conn: Arc::new(Mutex::new(conn)) })
 }
 

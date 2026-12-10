@@ -414,7 +414,14 @@ export function EnvDrawer({ open, onOpenChange }: { open: boolean; onOpenChange:
               onChange={(variables) => setEditing({ ...current, variables })}
               keyPlaceholder="Variable"
               renderValue={(row, _i, set) =>
-                current.secrets[row.key] ? (
+                current.files?.[row.key] ? (
+                  <span className="row" style={{ gap: 6, padding: "0 8px", width: "100%" }}>
+                    <span className="mono small muted grow">
+                      file: {current.files[row.key].path}
+                      {current.files[row.key].key ? ` → ${current.files[row.key].key}` : ""}
+                    </span>
+                  </span>
+                ) : current.secrets[row.key] ? (
                   <span className="row" style={{ gap: 6, padding: "0 8px", width: "100%" }}>
                     <KeyRound size={12} className="muted" />
                     <span className="mono small muted grow">keychain: {current.secrets[row.key]}</span>

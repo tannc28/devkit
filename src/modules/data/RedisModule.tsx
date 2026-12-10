@@ -3,6 +3,7 @@ import { Layers, Plug, Plus, Search, RefreshCw, Clock, Terminal, Trash2, Timer, 
 import { Badge, Button, Callout, Chips, DataGrid, Dialog, EmptyState, Field, IconButton, Input, JsonViewer, Panel, Select, Spinner, Split, Toolbar, toast, Toggle, useRegisterCommands, confirmDialog, promptDialog, Kbd } from "../../ds";
 import { CodeEditor } from "../../ds/components/code";
 import { errorText, redis, secrets, uid, type RedisConfigWire, type RedisKey, type RedisValue } from "../../lib/ipc";
+import { loadWorkspaceConnections, mergeConnections } from "../../lib/connections";
 import { persisted } from "../../lib/settings";
 
 interface SavedRedis {
@@ -27,6 +28,9 @@ export function fmtTtl(ms: number) {
 
 export default function RedisModule() {
   const [conns, setConns] = useState<SavedRedis[]>(store.load);
+  useEffect(() => {
+    loadWorkspaceConnections<typeof conns[number]["config"]>("redis").then((ws) => ws.length && setConns((cur) => mergeConnections(cur, ws)));
+  }, []);
   const [activeId, setActiveId] = useState<string | null>(conns[0]?.id ?? null);
   const [info, setInfo] = useState<Awaited<ReturnType<typeof redis.connect>> | null>(null);
   const [connecting, setConnecting] = useState(false);

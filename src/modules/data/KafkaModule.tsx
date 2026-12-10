@@ -3,6 +3,7 @@ import { Workflow, Plug, Plus, RefreshCw, Send, Download, Radio, Trash2, Users }
 import { Badge, Button, Callout, DataGrid, Dialog, EmptyState, Field, IconButton, Input, JsonViewer, KeyValueEditor, Panel, Segmented, Select, Slider, Split, Tabs, Toolbar, toast, Toggle, useRegisterCommands, confirmDialog, type KV } from "../../ds";
 import { CodeEditor } from "../../ds/components/code";
 import { errorText, kafka, uid, type KafkaConfigWire, type KGroup, type KMessage, type KTopic } from "../../lib/ipc";
+import { loadWorkspaceConnections, mergeConnections } from "../../lib/connections";
 import { persisted } from "../../lib/settings";
 
 interface SavedKafka {
@@ -14,6 +15,9 @@ const store = persisted<SavedKafka[]>("devkit.kafka.connections", []);
 
 export default function KafkaModule() {
   const [conns, setConns] = useState<SavedKafka[]>(store.load);
+  useEffect(() => {
+    loadWorkspaceConnections<typeof conns[number]["config"]>("kafka").then((ws) => ws.length && setConns((cur) => mergeConnections(cur, ws)));
+  }, []);
   const [activeId, setActiveId] = useState<string | null>(conns[0]?.id ?? null);
   const [cluster, setCluster] = useState<{ brokers: [number, string][]; topicCount: number } | null>(null);
   const [connecting, setConnecting] = useState(false);

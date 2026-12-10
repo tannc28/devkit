@@ -9,12 +9,13 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 pub struct RedisState {
-    conns: Mutex<HashMap<String, MultiplexedConnection>>,
+    /// The tunnel (if any) lives as long as its connection.
+    conns: Mutex<HashMap<String, (MultiplexedConnection, Option<crate::ssh::Tunnel>)>>,
 }
 
 impl RedisState {
     fn get(&self, id: &str) -> AppResult<MultiplexedConnection> {
-        self.conns.lock().unwrap().get(id).cloned().ok_or_else(|| AppError::msg("not connected"))
+        self.conns.lock().unwrap().get(id).map(|(c, _)| c.clone()).ok_or_else(|| AppError::msg("not connected"))
     }
 }
 
@@ -27,6 +28,7 @@ pub struct RedisConfig {
     pub password_secret: Option<String>,
     pub db: Option<i64>,
     pub tls: Option<bool>,
+    pub ssh: Option<crate::ssh::SshConfig>,
 }
 
 #[derive(Serialize)]
@@ -58,11 +60,21 @@ fn info_field<'a>(info: &'a str, key: &str) -> Option<&'a str> {
 }
 
 #[tauri::command]
-pub async fn redis_connect(state: tauri::State<'_, RedisState>, id: String, config: RedisConfig) -> AppResult<RedisInfo> {
+pub async fn redis_connect(state: tauri::State<'_, RedisState>, id: String, mut config: RedisConfig) -> AppResult<RedisInfo> {
+    let mut tunnel = None;
+    if let Some(ssh) = config.ssh.clone() {
+        let t = crate::ssh::open(&ssh, config.host.clone(), config.port.unwrap_or(6379)).await?;
+        config.host = "127.0.0.1".into();
+        config.port = Some(t.local_port);
+        tunnel = Some(t);
+    }
     let client = redis::Client::open(url_for(&config)?)?;
-    let mut conn = tokio::time::timeout(std::time::Duration::from_secs(10), client.get_multiplexed_async_connection())
-        .await
-        .map_err(|_| AppError::msg("Redis connect timed out"))??;
+    // redis-rs defaults to a 1 s connect / 500 ms response timeout: too tight for remote servers, tunnels and
+    // slow commands (INFO on a big instance, SCAN pages), so DevKit sets its own.
+    let cfg = redis::AsyncConnectionConfig::new()
+        .set_connection_timeout(Some(std::time::Duration::from_secs(10)))
+        .set_response_timeout(Some(std::time::Duration::from_secs(30)));
+    let mut conn = client.get_multiplexed_async_connection_with_config(&cfg).await?;
     let info: String = redis::cmd("INFO").query_async(&mut conn).await?;
     let size: i64 = redis::cmd("DBSIZE").query_async(&mut conn).await?;
     let keyspace = info.lines().filter(|l| l.starts_with("db")).filter_map(|l| l.split_once(':')).map(|(a, b)| (a.to_string(), b.to_string())).collect();
@@ -72,7 +84,7 @@ pub async fn redis_connect(state: tauri::State<'_, RedisState>, id: String, conf
         db_size: size,
         keyspace,
     };
-    state.conns.lock().unwrap().insert(id, conn);
+    state.conns.lock().unwrap().insert(id, (conn, tunnel));
     Ok(out)
 }
 

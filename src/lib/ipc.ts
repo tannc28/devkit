@@ -130,6 +130,8 @@ export interface DbConfigWire {
   path?: string;
   ssl?: "disable" | "require" | "verify-full";
   ssh?: SshConfigWire | null;
+  /** Read-only session: for shared environments. */
+  readOnly?: boolean;
 }
 export type DbValue = string | number | boolean | null;
 export interface ResultSet {
@@ -179,6 +181,7 @@ export interface RedisConfigWire {
   passwordSecret?: string;
   db?: number;
   tls?: boolean;
+  ssh?: SshConfigWire | null;
 }
 export interface RedisKey {
   key: string;

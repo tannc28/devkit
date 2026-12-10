@@ -34,6 +34,46 @@ fn report_first_paint(ms_since_navigation: f64) {
     }
 }
 
+/// CLI entry for `devkit secret ...`; returns the process exit code.
+pub fn secret_cli(args: &[String]) -> i32 {
+    use std::io::Read;
+    match (args.first().map(String::as_str), args.get(1)) {
+        (Some("set"), Some(name)) => {
+            let mut value = String::new();
+            if std::io::stdin().read_to_string(&mut value).is_err() {
+                eprintln!("cannot read the value from stdin");
+                return 2;
+            }
+            let value = value.trim_end_matches(['\r', '\n']);
+            if value.is_empty() {
+                eprintln!("empty value: nothing stored");
+                return 2;
+            }
+            match secrets::validate_name(name).and_then(|_| Ok(keyring::Entry::new(secrets::SERVICE, name)?.set_password(value)?)) {
+                Ok(()) => {
+                    println!("stored {name} ({} chars)", value.chars().count());
+                    0
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        (Some("delete"), Some(name)) => match keyring::Entry::new(secrets::SERVICE, name).and_then(|e| e.delete_credential()) {
+            Ok(()) | Err(keyring::Error::NoEntry) => 0,
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
+        _ => {
+            eprintln!("usage: devkit secret set <name>   (value on stdin)\n       devkit secret delete <name>");
+            2
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // One TLS crypto provider for every crate that uses rustls. ring keeps the build free of the
