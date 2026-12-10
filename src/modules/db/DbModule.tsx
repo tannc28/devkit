@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Database, Plus, Play, Square, Table2, Eye as ViewIcon, Columns3, KeyRound, Download, Plug, Unplug, Pencil, Trash2, RefreshCw, Check, Undo2, Server, ShieldCheck } from "lucide-react";
 import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { SQLNamespace } from "@codemirror/lang-sql";
-import { Badge, Button, Callout, confirmDialog, ContextMenu, DataGrid, Dialog, EmptyState, IconButton, Menu, Panel, Spinner, Split, Tabs, toast, Toolbar, Tree, useRegisterCommands, Kbd, type TreeNode } from "../../ds";
+import { Badge, Button, Callout, confirmDialog, Toggle, ContextMenu, DataGrid, Dialog, EmptyState, IconButton, Menu, Panel, Spinner, Split, Tabs, toast, Toolbar, Tree, useRegisterCommands, Kbd, type TreeNode } from "../../ds";
 import { CodeEditor } from "../../ds/components/code";
 import { db, errorText, files, secrets, type DbSchema, type DbValue, type ResultSet, type RowEdit } from "../../lib/ipc";
 import { useSettings } from "../../lib/settings";
@@ -46,6 +46,28 @@ export default function DbModule() {
   const saveConns = (list: SavedConn[]) => {
     setConns(list);
     connStore.save(list);
+  };
+
+  /** Flip a connection's read-only flag; turning it off asks first, and an open connection reconnects so the
+   *  server session picks up the new mode. A connection from connections.yaml gets an in-app copy that overrides it. */
+  const setReadOnly = async (c: SavedConn, on: boolean) => {
+    if (!on) {
+      const ok = await confirmDialog({
+        title: `Allow writes on ${c.name}?`,
+        description: "Statements you run and row edits will change data on this server. Read-only is the safe default for shared environments.",
+        confirmLabel: "Allow writes",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    const next = { ...c, config: { ...c.config, readOnly: on } };
+    saveConns(conns.some((x) => x.id === c.id) ? conns.map((x) => (x.id === c.id ? next : x)) : [...conns, next]);
+    if (connected[c.id]) {
+      await db.disconnect(c.id).catch(() => {});
+      setConnected(({ [c.id]: _gone, ...rest }) => rest);
+      await connect(next);
+    }
+    toast.success(on ? `${c.name} is read-only` : `${c.name} allows writes`);
   };
 
   const connect = async (c: SavedConn) => {
@@ -300,7 +322,7 @@ export default function DbModule() {
           <>
             <span className="dk-toolbar-title">{active.name}</span>
             {isConnected ? <Badge tone="success">connected</Badge> : <Badge>offline</Badge>}
-            {active.config.readOnly && <Badge tone="warning">read-only</Badge>}
+            <Toggle checked={!!active.config.readOnly} onChange={(on) => setReadOnly(active, on)} label={<span className="small">Read-only</span>} />
             {activeId && connected[activeId]?.via && (
               <Badge tone="info" title={connected[activeId].via!}>
                 <ShieldCheck size={10} /> SSH
@@ -363,7 +385,13 @@ export default function DbModule() {
                 editable · {target!.table} · pk {target!.pk.join(", ")}
               </Badge>
             ) : current?.columns.length ? (
-              <Badge title="Open a table with a primary key from the schema tree to edit rows">read-only</Badge>
+              active?.config.readOnly ? (
+                <Badge tone="warning" title="This connection is read-only. Switch it off in the toolbar to edit rows.">read-only connection</Badge>
+              ) : (
+                <Badge title="Only rows of a table opened from the schema tree (double-click it) can be edited, because DevKit needs the table and its primary key.">
+                  query result · double-click a table to edit
+                </Badge>
+              )
             ) : null}
             <span className="grow" />
             {(edits.size > 0 || deletes.size > 0) && (
