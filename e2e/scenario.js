@@ -56,6 +56,7 @@ if (!sessionStorage.getItem("e2e-seeded")) {
   await e2e.invoke("secret_set", { name: "e2e/api-key", value: "k-12345-from-keychain" });
   await e2e.invoke("secret_set", { name: "e2e/mqtt-password", value: "devkit" });
   await e2e.invoke("ws_write", { root, path: "environments/local.yaml", content: `name: local\nvariables:\n  - baseUrl: http://127.0.0.1:58080\n  - user: ada\n  - tmp: ${E2E_TMP}\nsecrets:\n  apiKey: e2e/api-key\n` });
+  for (const n of ["alpha", "beta", "gamma"]) await e2e.invoke("ws_write", { root, path: `collections/pings/ping-${n}.yaml`, content: `name: Ping ${n}\nkind: http\nmethod: GET\nurl: "{{baseUrl}}/echo?ping=${n}"\n` });
   await e2e.invoke("ws_write", { root, path: "environments/staging.yaml", content: "name: staging\nvariables:\n  - baseUrl: https://staging.example.invalid\n" });
   const R = (o) => ({ id: crypto.randomUUID(), kind: "http", method: "GET", params: [], headers: [], auth: { type: "none" }, body: { type: "none", text: "", form: [] }, graphql: { query: "", variables: "{}" }, pre: [], post: [], ...o });
   const login = R({ name: "Login", method: "POST", url: "{{baseUrl}}/login", headers: [{ key: "X-Api-Key", value: "{{apiKey}}", enabled: true }], body: { type: "json", text: '{\n  "user": "{{user}}",\n  "requestId": "{{uuid}}"\n}', form: [] }, post: [{ from: "json", path: "data.token", variable: "token", enabled: true }] });
@@ -79,7 +80,7 @@ if (!sessionStorage.getItem("e2e-seeded")) {
   localStorage.setItem("devkit.api.tabs", JSON.stringify([login, me, gql, ws, sse, gz, ...media, upForm, upRaw]));
   localStorage.setItem("devkit.api.activeEnv", "local");
   localStorage.setItem("devkit.module", "api");
-  localStorage.setItem("devkit.settings", JSON.stringify({ state: { theme: "dark", accentHue: 190, density: "comfortable", workspaceRoot: root, requestTimeoutMs: 30000, queryRowLimit: 1000 }, version: 0 }));
+  localStorage.setItem("devkit.settings", JSON.stringify({ state: { theme: "dark", accentHue: 190, density: "comfortable", workspaceRoot: root, requestTimeoutMs: 30000, queryRowLimit: 1000, maxApiTabs: 20 }, version: 0 }));
   const pg = { id: "pg", name: "Shop (PostgreSQL)", config: { kind: "postgres", host: "127.0.0.1", port: 55432, user: "postgres", passwordSecret: "e2e/pg-password", database: "shop", ssl: "disable", ssh: null } };
   const my = { id: "my", name: "Shop (MySQL)", config: { kind: "mysql", host: "127.0.0.1", port: 53306, user: "root", passwordSecret: "e2e/mysql-password", database: "shop", ssl: "disable", ssh: null } };
   const lite = { id: "lite", name: "Local file (SQLite)", config: { kind: "sqlite", path: `${E2E_TMP}/app.db` } };
@@ -317,6 +318,31 @@ await sendTab("Upload raw");
   await check("api/upload: binary file body arrives intact with a guessed Content-Type", text.includes(upSha) && text.includes('"kind": "raw"') && text.includes('"contentType": "application/octet-stream"'));
 }
 await snap("49-api-upload-raw");
+
+/* ---------- API: preview tab (single click looks, edit or double click keeps) ---------- */
+{
+  const reqTabs = () => $$('[role="tab"]', api).filter((t) => /Ping (alpha|beta|gamma)/.test(t.textContent));
+  const openTabs = () => $$('[role="tab"]', api).filter((t) => t.querySelector(".dk-tab-close")).length;
+  const before = openTabs();
+  const folder = await waitFor(() => byText(".dk-tree-row", "pings", api), "pings folder");
+  if (folder.getAttribute("aria-expanded") !== "true") press(folder);
+  press(await waitFor(() => byText(".dk-tree-row", "Ping alpha", api), "Ping alpha row"));
+  await waitFor(() => reqTabs().length === 1, "alpha tab");
+  press(byText(".dk-tree-row", "Ping beta", api));
+  await waitFor(() => reqTabs()[0]?.textContent.includes("Ping beta"), "beta replaces alpha");
+  await check(`tabs: single clicks share one preview tab (alpha → beta, ${reqTabs().length} tab, open tabs ${before} → ${openTabs()})`, reqTabs().length === 1 && !!reqTabs()[0].querySelector("[data-preview]") && openTabs() === before + 1);
+  await snap("50-api-tabs-preview");
+  dbl(reqTabs()[0].querySelector("[data-preview]"));
+  await waitFor(() => !reqTabs()[0].querySelector("[data-preview]"), "beta kept");
+  press(byText(".dk-tree-row", "Ping gamma", api));
+  await waitFor(() => reqTabs().length === 2, "gamma opens next to kept beta");
+  await check("tabs: double click keeps a tab; the next click opens a new preview", reqTabs()[0].textContent.includes("Ping beta") && !!reqTabs()[1].querySelector("[data-preview]"));
+  const url = $('input[aria-label="URL"]', api);
+  setInput(url, url.value + "&edited=1");
+  await waitFor(() => !reqTabs()[1].querySelector("[data-preview]"), "edit keeps gamma");
+  await check("tabs: editing a preview tab keeps it (unsaved dot shown)", !!reqTabs()[1].querySelector('[aria-label="unsaved"]'));
+  await snap("51-api-tabs-kept");
+}
 
 // Command palette
 window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));

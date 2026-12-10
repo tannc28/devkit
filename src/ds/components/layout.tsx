@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Tabs as RTabs } from "radix-ui";
 import { Group, Panel as RPanel, Separator, useDefaultLayout } from "react-resizable-panels";
 import { ChevronRight, X, Plus, Trash2 } from "lucide-react";
@@ -31,11 +31,16 @@ export function Tabs({
   className?: string;
   keepMounted?: boolean;
 }) {
+  const listRef = useRef<HTMLDivElement>(null);
+  // A tab opened or selected off-screen scrolls into view, so the strip always shows where you are.
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>('[role="tab"][data-state="active"]')?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [value, tabs.length]);
   return (
     <RTabs.Root className={"dk-tabs " + (className ?? "")} value={value} onValueChange={onChange} style={{ height: "100%" }}>
       <div className="row" style={{ gap: 0, borderBottom: "1px solid var(--border-subtle)" }}>
         {/* Shrink and scroll inside the row: `.dk-tablist` is flex: none so it keeps its height in column layouts. */}
-        <RTabs.List className="dk-tablist grow" style={{ borderBottom: 0, flex: "1 1 auto", minWidth: 0 }}>
+        <RTabs.List ref={listRef} className="dk-tablist grow" style={{ borderBottom: 0, flex: "1 1 auto", minWidth: 0 }}>
           {tabs.map((t) => (
             <RTabs.Trigger
               key={t.value}

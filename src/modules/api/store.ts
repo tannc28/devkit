@@ -3,6 +3,7 @@ import { files, secrets, type HttpResponseWire, type RtEvent } from "../../lib/i
 import { useSettings } from "../../lib/settings";
 import { envFromYaml, envToYaml, valueFromFile, newRequest, requestFromYaml, requestToYaml, slug, type ApiRequest, type Environment } from "./model";
 import type { Vars } from "./template";
+import { DEFAULT_MAX_TABS, evictTabs, openTab } from "./tabs";
 
 export interface HistoryEntry {
   at: number;
@@ -24,6 +25,10 @@ export interface TabState {
   /** Realtime log (ws/sse) */
   log: (RtEvent & { t: number })[];
   connected?: boolean;
+  /** Single-click tab: replaced by the next single click until it is edited or pinned. */
+  preview?: boolean;
+  /** Last opened or switched to (ms); least recently used tabs are closed first. */
+  usedAt?: number;
 }
 
 interface ApiStore {
@@ -38,9 +43,13 @@ interface ApiStore {
   history: HistoryEntry[];
 
   load: () => Promise<void>;
-  open: (r: ApiRequest) => void;
+  /** Single click opens in the preview slot; `pin` (double click) opens a permanent tab. */
+  open: (r: ApiRequest, pin?: boolean) => void;
   newTab: (patch?: Partial<ApiRequest>) => void;
+  activate: (id: string) => void;
+  pin: (id: string) => void;
   closeTab: (id: string) => void;
+  closeTabs: (ids: string[]) => void;
   update: (id: string, patch: Partial<ApiRequest>) => void;
   patchTab: (id: string, patch: Partial<TabState>) => void;
   save: (id: string, collection?: string) => Promise<string>;
@@ -55,6 +64,7 @@ interface ApiStore {
 }
 
 const LS_TABS = "devkit.api.tabs";
+const LS_PREVIEW = "devkit.api.previewTab";
 const LS_HISTORY = "devkit.api.history";
 const LS_ENV = "devkit.api.activeEnv";
 const LS_RUNTIME = "devkit.api.runtime";
@@ -74,7 +84,7 @@ export const useApi = create<ApiStore>((set, get) => ({
   envs: [],
   activeEnv: localStorage.getItem(LS_ENV),
   runtime: loadJson(LS_RUNTIME, {}),
-  tabs: loadJson<ApiRequest[]>(LS_TABS, []).map((request) => ({ request, dirty: false, log: [] })),
+  tabs: loadJson<ApiRequest[]>(LS_TABS, []).map((request) => ({ request, dirty: false, log: [], preview: request.id === localStorage.getItem(LS_PREVIEW) })),
   activeTab: null,
   history: loadJson(LS_HISTORY, []),
 
@@ -100,16 +110,21 @@ export const useApi = create<ApiStore>((set, get) => ({
     set({ root, fileList: list, requests, envs, tabs, activeTab: get().activeTab ?? tabs[0].request.id, activeEnv: get().activeEnv && envs.some((e) => e.name === get().activeEnv) ? get().activeEnv : (envs[0]?.name ?? null) });
   },
 
-  open(r) {
-    const existing = get().tabs.find((t) => t.request.file && t.request.file === r.file);
-    if (existing) return set({ activeTab: existing.request.id });
-    const copy = { ...structuredClone(r), id: crypto.randomUUID() };
-    set((s) => ({ tabs: [...s.tabs, { request: copy, dirty: false, log: [] }], activeTab: copy.id }));
+  open(r, pin = false) {
+    const make = (request: ApiRequest): TabState => ({ request, dirty: false, log: [] });
+    set((s) => openTab(s.tabs, r, { pin, now: Date.now(), limit: maxTabs(), make }));
     persistTabs();
   },
   newTab(patch) {
     const r = newRequest(patch);
-    set((s) => ({ tabs: [...s.tabs, { request: r, dirty: !!patch, log: [] }], activeTab: r.id }));
+    set((s) => ({ tabs: evictTabs([...s.tabs, { request: r, dirty: !!patch, log: [], usedAt: Date.now() }], r.id, maxTabs()), activeTab: r.id }));
+    persistTabs();
+  },
+  activate(id) {
+    set((s) => ({ activeTab: id, tabs: s.tabs.map((t) => (t.request.id === id ? { ...t, usedAt: Date.now() } : t)) }));
+  },
+  pin(id) {
+    set((s) => ({ tabs: evictTabs(s.tabs.map((t) => (t.request.id === id ? { ...t, preview: false } : t)), s.activeTab, maxTabs()) }));
     persistTabs();
   },
   closeTab(id) {
@@ -122,8 +137,12 @@ export const useApi = create<ApiStore>((set, get) => ({
     if (!get().activeTab) set({ activeTab: get().tabs[0].request.id });
     persistTabs();
   },
+  closeTabs(ids) {
+    for (const id of ids) get().closeTab(id);
+  },
   update(id, patch) {
-    set((s) => ({ tabs: s.tabs.map((t) => (t.request.id === id ? { ...t, request: { ...t.request, ...patch }, dirty: true } : t)) }));
+    // Editing a preview tab keeps it: it becomes a permanent tab.
+    set((s) => ({ tabs: evictTabs(s.tabs.map((t) => (t.request.id === id ? { ...t, request: { ...t.request, ...patch }, dirty: true, preview: false } : t)), s.activeTab, maxTabs()) }));
     persistTabs();
   },
   patchTab(id, patch) {
@@ -210,5 +229,11 @@ export const useApi = create<ApiStore>((set, get) => ({
 }));
 
 function persistTabs() {
-  localStorage.setItem(LS_TABS, JSON.stringify(useApi.getState().tabs.map((t) => t.request)));
+  const tabs = useApi.getState().tabs;
+  localStorage.setItem(LS_TABS, JSON.stringify(tabs.map((t) => t.request)));
+  const preview = tabs.find((t) => t.preview);
+  if (preview) localStorage.setItem(LS_PREVIEW, preview.request.id);
+  else localStorage.removeItem(LS_PREVIEW);
 }
+
+const maxTabs = () => useSettings.getState().maxApiTabs ?? DEFAULT_MAX_TABS;
